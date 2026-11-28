@@ -69,6 +69,19 @@ export const api = {
   getUsers: (search = '') =>
     apiRequest(`/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),
 
+  getContacts: () => apiRequest('/users/contacts'),
+
+  addContact: (contactData) =>
+    apiRequest('/users/contacts', {
+      method: 'POST',
+      body: JSON.stringify(contactData),
+    }),
+
+  removeContact: (contactId) =>
+    apiRequest(`/users/contacts/${contactId}`, {
+      method: 'DELETE',
+    }),
+
   createGroup: (name, memberIds) =>
     apiRequest('/users/groups', {
       method: 'POST',
@@ -179,5 +192,24 @@ export const api = {
   markAsRead: (userId) =>
     apiRequest(`/messages/read/${userId}`, {
       method: 'PUT',
+    }),
+
+  // Stories (24h photos & <=20s short videos)
+  getStories: () => apiRequest('/stories'),
+
+  createStory: (storyData) =>
+    apiRequest('/stories', {
+      method: 'POST',
+      body: JSON.stringify(storyData),
+    }),
+
+  markStoryViewed: (storyId) =>
+    apiRequest(`/stories/${storyId}/view`, {
+      method: 'POST',
+    }),
+
+  deleteStory: (storyId) =>
+    apiRequest(`/stories/${storyId}`, {
+      method: 'DELETE',
     }),
 };

@@ -32,8 +32,15 @@ export const getUsersForSidebar = async (req, res) => {
     let query = { _id: { $ne: loggedInUserId } };
 
     if (search && search.trim()) {
-      const searchRegex = new RegExp(search.trim(), 'i');
-      query.$or = [{ fullName: searchRegex }, { username: searchRegex }, { email: searchRegex }];
+      const searchRegex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const digitsOnly = search.replace(/\D/g, '');
+      query.$or = [
+        { fullName: searchRegex },
+        { username: searchRegex },
+        { email: searchRegex },
+        { phone: searchRegex },
+        ...(digitsOnly.length >= 4 ? [{ phoneNormalized: new RegExp(digitsOnly) }] : []),
+      ];
     }
 
     const [registeredUsers, currentUser] = await Promise.all([
@@ -360,5 +367,162 @@ export const getUserProfile = async (req, res) => {
     return res.status(200).json({ success: true, user });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Error fetching user profile.' });
+  }
+};
+
+const normalizeContactPhone = (raw) => {
+  if (typeof raw !== 'string' || !raw.trim()) return { phone: '', phoneNormalized: '' };
+  let cleaned = raw.trim().replace(/[\s\-().]/g, '');
+  if (cleaned.startsWith('00')) cleaned = `+${cleaned.slice(2)}`;
+  const hasPlus = cleaned.startsWith('+');
+  const digits = cleaned.replace(/\D/g, '');
+  return {
+    phone: digits ? (hasPlus ? `+${digits}` : digits) : '',
+    phoneNormalized: digits,
+  };
+};
+
+const findRegisteredContactMatch = async ({ phone, phoneNormalized, email }, excludeUserId) => {
+  const orConditions = [];
+  if (email) {
+    orConditions.push({ email: email.trim().toLowerCase() });
+  }
+  if (phone) {
+    orConditions.push({ phone });
+  }
+  if (phoneNormalized) {
+    orConditions.push({ phoneNormalized });
+    if (phoneNormalized.length >= 10) {
+      orConditions.push({ phoneNormalized: new RegExp(`${phoneNormalized.slice(-10)}$`) });
+    }
+  }
+  if (orConditions.length === 0) return null;
+  return User.findOne({
+    _id: { $ne: excludeUserId },
+    $or: orConditions,
+  }).select('-password -blockedUsers -contacts -resetPasswordOtp -resetPasswordOtpExpires');
+};
+
+// @desc Get saved contacts for logged-in user (reconciled with registered Conversa accounts)
+// @route GET /api/users/contacts
+export const getContacts = async (req, res) => {
+  try {
+    const currentUser = await User.findById(req.user._id).select('contacts');
+    const savedContacts = Array.isArray(currentUser?.contacts) ? currentUser.contacts : [];
+
+    const enriched = await Promise.all(
+      savedContacts.map(async (entry) => {
+        const matchedUser = await findRegisteredContactMatch(entry, req.user._id);
+        return {
+          _id: entry._id,
+          name: entry.name,
+          phone: entry.phone || '',
+          phoneNormalized: entry.phoneNormalized || '',
+          email: entry.email || '',
+          invited: Boolean(entry.invited),
+          createdAt: entry.createdAt,
+          isRegistered: Boolean(matchedUser),
+          matchedUser: matchedUser ? matchedUser.toObject() : null,
+        };
+      })
+    );
+
+    return res.status(200).json({ success: true, contacts: enriched });
+  } catch (error) {
+    console.error('Error in getContacts:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load contacts.' });
+  }
+};
+
+// @desc Add or update a contact and check whether they are on Conversa
+// @route POST /api/users/contacts
+export const addContact = async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    const rawPhone = String(req.body?.phone || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+
+    if (!name) {
+      return res.status(400).json({ success: false, message: 'Contact name is required.' });
+    }
+    if (!rawPhone && !email) {
+      return res.status(400).json({ success: false, message: 'Enter a phone number or email address.' });
+    }
+
+    const { phone, phoneNormalized } = normalizeContactPhone(rawPhone);
+    if (rawPhone && (phoneNormalized.length < 7 || phoneNormalized.length > 15)) {
+      return res.status(400).json({ success: false, message: 'Phone number must contain between 7 and 15 digits.' });
+    }
+
+    const matchedUser = await findRegisteredContactMatch({ phone, phoneNormalized, email }, req.user._id);
+    const currentUser = await User.findById(req.user._id).select('contacts');
+    if (!currentUser) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const existingIndex = (currentUser.contacts || []).findIndex((c) => {
+      if (phoneNormalized && c.phoneNormalized && c.phoneNormalized === phoneNormalized) return true;
+      if (email && c.email && c.email === email) return true;
+      return false;
+    });
+
+    let savedEntry;
+    if (existingIndex !== -1) {
+      currentUser.contacts[existingIndex].name = name;
+      if (phone) {
+        currentUser.contacts[existingIndex].phone = phone;
+        currentUser.contacts[existingIndex].phoneNormalized = phoneNormalized;
+      }
+      if (email) currentUser.contacts[existingIndex].email = email;
+      currentUser.contacts[existingIndex].linkedUserId = matchedUser?._id || null;
+      savedEntry = currentUser.contacts[existingIndex];
+    } else {
+      currentUser.contacts.push({
+        name,
+        phone,
+        phoneNormalized,
+        email,
+        linkedUserId: matchedUser?._id || null,
+        invited: !matchedUser,
+      });
+      savedEntry = currentUser.contacts[currentUser.contacts.length - 1];
+    }
+
+    await currentUser.save();
+
+    return res.status(201).json({
+      success: true,
+      isRegistered: Boolean(matchedUser),
+      matchedUser: matchedUser ? matchedUser.toObject() : null,
+      contact: {
+        _id: savedEntry._id,
+        name: savedEntry.name,
+        phone: savedEntry.phone || '',
+        phoneNormalized: savedEntry.phoneNormalized || '',
+        email: savedEntry.email || '',
+        invited: Boolean(savedEntry.invited),
+        createdAt: savedEntry.createdAt,
+        isRegistered: Boolean(matchedUser),
+        matchedUser: matchedUser ? matchedUser.toObject() : null,
+      },
+    });
+  } catch (error) {
+    console.error('Error in addContact:', error);
+    return res.status(500).json({ success: false, message: 'Failed to save contact.' });
+  }
+};
+
+// @desc Remove a saved contact
+// @route DELETE /api/users/contacts/:contactId
+export const removeContact = async (req, res) => {
+  try {
+    const { contactId } = req.params;
+    await User.findByIdAndUpdate(req.user._id, {
+      $pull: { contacts: { _id: contactId } },
+    });
+    return res.status(200).json({ success: true, removedId: contactId });
+  } catch (error) {
+    console.error('Error in removeContact:', error);
+    return res.status(500).json({ success: false, message: 'Failed to remove contact.' });
   }
 };

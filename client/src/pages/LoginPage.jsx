@@ -57,7 +57,7 @@ export const LoginPage = ({ onSwitchToSignup }) => {
     setSuccess('');
 
     if (!identifier.trim() || !password) {
-      setError('Please provide your username/email and password.');
+      setError('Please provide your email, username, or phone number and password.');
       return;
     }
 
@@ -216,7 +216,7 @@ export const LoginPage = ({ onSwitchToSignup }) => {
             <form onSubmit={handleLoginSubmit}>
               <div className="form-group">
                 <label className="form-label" htmlFor="login-identifier">
-                  Email or Username
+                  Email, Username, or Phone Number
                 </label>
                 <div className="input-container">
                   <Mail className="input-icon" size={18} />
@@ -224,7 +224,7 @@ export const LoginPage = ({ onSwitchToSignup }) => {
                     id="login-identifier"
                     type="text"
                     className="text-input"
-                    placeholder="e.g. imran@example.com or imranr"
+                    placeholder="e.g. imran@example.com, imranr, or +977 9812345678"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
                     autoComplete="username"

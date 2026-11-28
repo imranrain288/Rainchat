@@ -18,6 +18,13 @@ export const DashboardPage = () => {
     }, [theme]);
 
     useEffect(() => {
+        const savedChatBg = localStorage.getItem('conversa_light_chat_bg');
+        if (savedChatBg) {
+            document.documentElement.style.setProperty('--chat-light-bg', savedChatBg);
+        }
+    }, []);
+
+    useEffect(() => {
         const handleAndroidBack = () => {
             if (selectedUser || !isMobileSidebarOpen) {
                 handleBackToSidebar();

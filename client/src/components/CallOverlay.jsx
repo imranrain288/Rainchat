@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, Phone, PhoneOff, Video, VideoOff, LockKeyhole, UsersRound } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 
@@ -48,28 +48,45 @@ export const CallOverlay = () => {
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
+  const bindVideoElement = useCallback((videoEl, stream, { mute = false } = {}) => {
+    if (!videoEl || !stream) return;
+    if (mute) {
+      videoEl.muted = true;
+    }
+    if (videoEl.srcObject !== stream) {
+      videoEl.srcObject = stream;
+    }
+    const playPromise = videoEl.play();
+    if (playPromise !== undefined) {
+      playPromise.catch(() => {});
+    }
+  }, []);
+
+  // Callback refs ensure streams bind immediately when <video> mounts (e.g. after accepting an incoming call)
+  const setRemoteVideoNode = useCallback((node) => {
+    remoteVideoRef.current = node;
+    if (node && remoteStream) {
+      bindVideoElement(node, remoteStream);
+    }
+  }, [remoteStream, bindVideoElement]);
+
+  const setLocalVideoNode = useCallback((node) => {
+    localVideoRef.current = node;
+    if (node && localStream) {
+      bindVideoElement(node, localStream, { mute: true });
+    }
+  }, [localStream, bindVideoElement]);
+
   // Remote video stream binding & auto-play
   useEffect(() => {
-    const remoteVideo = remoteVideoRef.current;
-    if (remoteVideo && remoteStream) {
-      if (remoteVideo.srcObject !== remoteStream) {
-        remoteVideo.srcObject = remoteStream;
-      }
-      const playPromise = remoteVideo.play();
-      if (playPromise !== undefined) {
-        playPromise.catch(() => {});
-      }
-    }
-  }, [remoteStream, call?.callType]);
+    bindVideoElement(remoteVideoRef.current, remoteStream);
+  }, [remoteStream, call?.callType, call?.direction, call?.status, bindVideoElement]);
 
-  // Listen for track addition or unmute events to ensure video stream renders
+  // Listen for track addition or unmute events to ensure remote stream renders
   useEffect(() => {
     if (!remoteStream) return undefined;
     const handleTrackEvent = () => {
-      if (remoteVideoRef.current) {
-        remoteVideoRef.current.srcObject = remoteStream;
-        remoteVideoRef.current.play().catch(() => {});
-      }
+      bindVideoElement(remoteVideoRef.current, remoteStream);
       if (remoteAudioRef.current) {
         remoteAudioRef.current.srcObject = remoteStream;
         remoteAudioRef.current.play().catch(() => {});
@@ -85,21 +102,26 @@ export const CallOverlay = () => {
         track.removeEventListener('unmute', handleTrackEvent);
       });
     };
-  }, [remoteStream]);
+  }, [remoteStream, bindVideoElement]);
 
-  // Local video stream binding
+  // Local video stream binding (re-runs on direction/status/camera changes so laptop/desktop webcams never stay black)
   useEffect(() => {
-    const localVideo = localVideoRef.current;
-    if (localVideo && localStream) {
-      if (localVideo.srcObject !== localStream) {
-        localVideo.srcObject = localStream;
-      }
-      const playPromise = localVideo.play();
-      if (playPromise !== undefined) {
-        playPromise.catch(() => {});
-      }
-    }
-  }, [localStream, call?.callType]);
+    bindVideoElement(localVideoRef.current, localStream, { mute: true });
+    if (!localStream) return undefined;
+    const handleLocalTrackEvent = () => {
+      bindVideoElement(localVideoRef.current, localStream, { mute: true });
+    };
+    localStream.getTracks().forEach((track) => {
+      track.addEventListener('unmute', handleLocalTrackEvent);
+    });
+    localStream.addEventListener('addtrack', handleLocalTrackEvent);
+    return () => {
+      localStream.removeEventListener('addtrack', handleLocalTrackEvent);
+      localStream.getTracks().forEach((track) => {
+        track.removeEventListener('unmute', handleLocalTrackEvent);
+      });
+    };
+  }, [localStream, call?.callType, call?.direction, call?.status, cameraEnabled, bindVideoElement]);
 
   // Remote audio binding for audio-only calls
   useEffect(() => {
@@ -110,7 +132,7 @@ export const CallOverlay = () => {
       }
       remoteAudio.play().catch(() => {});
     }
-  }, [remoteStream]);
+  }, [remoteStream, call?.callType, call?.direction]);
 
   if (callError && !call) {
     return (
@@ -125,69 +147,129 @@ export const CallOverlay = () => {
   const isIncoming = call.direction === 'incoming';
   const isVideo = call.callType === 'video';
   const isConnected = call.status === 'connected';
+  const isActiveVideoCall = isVideo && !isIncoming;
 
   return (
     <section
-      className={`call-overlay ${isVideo && !isIncoming ? 'video-call' : ''} ${isConnected ? 'call-connected' : ''}`}
+      className={`call-overlay ${isActiveVideoCall ? 'video-call' : ''} ${isIncoming ? 'call-incoming' : ''} ${isConnected ? 'call-connected' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label={`${isIncoming ? 'Incoming' : 'Active'} ${call.callType} call`}
     >
-      {isVideo && !isIncoming && (
+      {isActiveVideoCall ? (
         <>
           <video
-            ref={remoteVideoRef}
+            ref={setRemoteVideoNode}
             className="call-remote-video"
             autoPlay
             playsInline
           />
-          <video
-            ref={localVideoRef}
-            className="call-local-video"
-            autoPlay
-            muted
-            playsInline
-          />
+
+          <div className="video-call-top-bar">
+            <div className="video-call-peer-pill">
+              <span className="video-call-peer-name">{call.displayName}</span>
+              {isConnected ? (
+                <div className="call-timer-badge">
+                  <span className="call-live-dot" />
+                  <span>{call.isGroup ? 'Group • ' : ''}{formatDuration(callDuration)}</span>
+                </div>
+              ) : (
+                <span className="video-call-peer-status">
+                  {call.status === 'ringing'
+                    ? (call.isGroup ? 'Calling group members…' : 'Ringing…')
+                    : 'Connecting…'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className={`call-local-video-wrap ${!cameraEnabled ? 'camera-off' : ''}`}>
+            <video
+              ref={setLocalVideoNode}
+              className="call-local-video"
+              autoPlay
+              muted
+              playsInline
+            />
+            {!cameraEnabled && (
+              <div className="call-local-video-off">
+                <VideoOff size={20} />
+                <span>Camera off</span>
+              </div>
+            )}
+          </div>
+
+          <div className="video-call-controls-bar">
+            <button
+              type="button"
+              className={`call-control ${isMuted ? 'is-off' : ''}`}
+              onClick={toggleMute}
+              title={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+              aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+            >
+              {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
+            </button>
+            <button
+              type="button"
+              className={`call-control ${!cameraEnabled ? 'is-off' : ''}`}
+              onClick={toggleCamera}
+              title={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+              aria-label={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+            >
+              {cameraEnabled ? <Video size={20} /> : <VideoOff size={20} />}
+            </button>
+            <button
+              type="button"
+              className="call-control decline"
+              onClick={endCall}
+              title="End call"
+              aria-label="End call"
+            >
+              <PhoneOff size={20} />
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          {!isVideo && <audio ref={remoteAudioRef} autoPlay />}
+          <div className="call-overlay-content">
+            <div className="call-avatar-mark">
+              {call.isGroup ? <UsersRound size={26} /> : call.displayName.slice(0, 1).toUpperCase()}
+            </div>
+            <h2>{call.displayName}</h2>
+            <div className="call-status-wrapper">
+              {isIncoming ? (
+                <p className="call-status-text">
+                  Incoming {call.isGroup ? 'group ' : ''}{call.callType} call
+                </p>
+              ) : isConnected ? (
+                <div className="call-timer-badge">
+                  <span className="call-live-dot" />
+                  <span>{call.isGroup ? 'Group Call • ' : ''}{formatDuration(callDuration)}</span>
+                </div>
+              ) : (
+                <p className="call-status-text">
+                  {call.status === 'ringing'
+                    ? (call.isGroup ? 'Calling group members…' : 'Ringing…')
+                    : 'Connecting…'}
+                </p>
+              )}
+            </div>
+            <span className="call-security-label"><LockKeyhole size={13} /> End-to-end encrypted</span>
+            {isIncoming ? (
+              <div className="call-controls">
+                <button type="button" className="call-control decline" onClick={declineCall} title="Decline call" aria-label="Decline call"><PhoneOff size={20} /></button>
+                <button type="button" className="call-control accept" onClick={acceptCall} title="Answer call" aria-label="Answer call"><Phone size={20} /></button>
+              </div>
+            ) : (
+              <div className="call-controls">
+                <button type="button" className={`call-control ${isMuted ? 'is-off' : ''}`} onClick={toggleMute} title={isMuted ? 'Unmute microphone' : 'Mute microphone'} aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}>{isMuted ? <MicOff size={20} /> : <Mic size={20} />}</button>
+                <button type="button" className="call-control decline" onClick={endCall} title="End call" aria-label="End call"><PhoneOff size={20} /></button>
+              </div>
+            )}
+          </div>
         </>
       )}
-      {!isVideo && <audio ref={remoteAudioRef} autoPlay />}
-      <div className="call-overlay-content">
-        <div className="call-avatar-mark">
-          {call.isGroup ? <UsersRound size={26} /> : call.displayName.slice(0, 1).toUpperCase()}
-        </div>
-        <h2>{call.displayName}</h2>
-        <div className="call-status-wrapper">
-          {isIncoming ? (
-            <p className="call-status-text">
-              Incoming {call.isGroup ? 'group ' : ''}{call.callType} call
-            </p>
-          ) : isConnected ? (
-            <div className="call-timer-badge">
-              <span className="call-live-dot" />
-              <span>{call.isGroup ? 'Group Call • ' : ''}{formatDuration(callDuration)}</span>
-            </div>
-          ) : (
-            <p className="call-status-text">
-              {call.status === 'ringing'
-                ? (call.isGroup ? 'Calling group members…' : 'Ringing…')
-                : 'Connecting…'}
-            </p>
-          )}
-        </div>
-        <span className="call-security-label"><LockKeyhole size={13} /> End-to-end encrypted</span>
-        {isIncoming ? (
-          <div className="call-controls">
-            <button type="button" className="call-control decline" onClick={declineCall} title="Decline call" aria-label="Decline call"><PhoneOff size={20} /></button>
-            <button type="button" className="call-control accept" onClick={acceptCall} title="Answer call" aria-label="Answer call"><Phone size={20} /></button>
-          </div>
-        ) : (
-          <div className="call-controls">
-            <button type="button" className="call-control" onClick={toggleMute} title={isMuted ? 'Unmute microphone' : 'Mute microphone'} aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}>{isMuted ? <MicOff size={20} /> : <Mic size={20} />}</button>
-            {isVideo && <button type="button" className="call-control" onClick={toggleCamera} title={cameraEnabled ? 'Turn camera off' : 'Turn camera on'} aria-label={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}>{cameraEnabled ? <Video size={20} /> : <VideoOff size={20} />}</button>}
-            <button type="button" className="call-control decline" onClick={endCall} title="End call" aria-label="End call"><PhoneOff size={20} /></button>
-          </div>
-        )}
-      </div>
     </section>
   );
 };

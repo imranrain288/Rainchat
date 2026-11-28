@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { api } from '../services/api';
+import {
+  looksLikePhoneIdentifier,
+  normalizePhone,
+  resolveLocalPhoneAccount,
+  saveLocalPhoneAccount,
+} from '../services/contacts.service';
 
 const AuthContext = createContext(null);
 const PREF_STORAGE_KEY = 'conversa_display_preference';
@@ -48,10 +54,27 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = async (identifier, password) => {
-    const data = await api.login({ identifier, password });
+    let data;
+    try {
+      data = await api.login({ identifier, password });
+    } catch (primaryError) {
+      if (looksLikePhoneIdentifier(identifier)) {
+        const mappedIdentifier = resolveLocalPhoneAccount(identifier);
+        if (mappedIdentifier) {
+          data = await api.login({ identifier: mappedIdentifier, password });
+        } else {
+          throw primaryError;
+        }
+      } else {
+        throw primaryError;
+      }
+    }
     if (data.success) {
       if (data.user?.displayPreference) {
         localStorage.setItem(PREF_STORAGE_KEY, data.user.displayPreference);
+      }
+      if (data.user?.phone && (data.user?.email || data.user?.username)) {
+        saveLocalPhoneAccount(data.user.phone, data.user.email || data.user.username);
       }
       const merged = withSavedPreference(data.user);
       setUser(merged);
@@ -63,9 +86,17 @@ export const AuthProvider = ({ children }) => {
   };
 
   const signup = async (userData) => {
-    const data = await api.signup(userData);
+    const normalizedPhone = userData?.phone ? normalizePhone(userData.phone) : '';
+    const payload = normalizedPhone ? { ...userData, phone: normalizedPhone } : userData;
+    const data = await api.signup(payload);
     if (data.success) {
-      const merged = withSavedPreference(data.user);
+      if (normalizedPhone && (data.user?.email || userData?.email || data.user?.username)) {
+        saveLocalPhoneAccount(normalizedPhone, data.user?.email || userData?.email || data.user?.username);
+      }
+      const merged = withSavedPreference({
+        ...data.user,
+        ...(normalizedPhone && !data.user?.phone ? { phone: normalizedPhone } : {}),
+      });
       setUser(merged);
       setToken(data.token);
       localStorage.setItem('token', data.token);
@@ -84,6 +115,12 @@ export const AuthProvider = ({ children }) => {
   const updateProfile = async (profileData) => {
     if (profileData?.displayPreference) {
       localStorage.setItem(PREF_STORAGE_KEY, profileData.displayPreference);
+    }
+    if (profileData?.phone) {
+      const baseEmailOrUser = user?.email || user?.username;
+      if (baseEmailOrUser) {
+        saveLocalPhoneAccount(profileData.phone, baseEmailOrUser);
+      }
     }
 
     const baseUser = user || JSON.parse(localStorage.getItem('user') || '{}');

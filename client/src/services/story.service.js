@@ -1,0 +1,461 @@
+export const MAX_STORY_VIDEO_SECONDS = 20;
+export const DEFAULT_STORY_IMAGE_SECONDS = 5;
+export const DEFAULT_STORY_IMAGE_WITH_MUSIC_SECONDS = 12;
+export const MAX_STORY_IMAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_STORY_VIDEO_BYTES = 10 * 1024 * 1024;
+export const MAX_STORY_AUDIO_BYTES = 5 * 1024 * 1024;
+
+export const ALLOWED_STORY_IMAGE_TYPES = [
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+];
+
+export const ALLOWED_STORY_VIDEO_TYPES = [
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/ogg',
+];
+
+export const ALLOWED_STORY_AUDIO_TYPES = [
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/ogg',
+  'audio/webm',
+  'audio/mp4',
+  'audio/aac',
+  'audio/x-m4a',
+  'audio/m4a',
+];
+
+export const classifyStoryFile = (file) => {
+  if (!file || typeof file.type !== 'string') {
+    return { valid: false, message: 'Please choose a photo or short video.' };
+  }
+
+  const mime = file.type.toLowerCase();
+  if (ALLOWED_STORY_IMAGE_TYPES.includes(mime)) {
+    if (file.size > MAX_STORY_IMAGE_BYTES) {
+      return { valid: false, message: 'Story photos must be 8 MB or smaller.' };
+    }
+    return { valid: true, mediaType: 'image' };
+  }
+
+  if (ALLOWED_STORY_VIDEO_TYPES.includes(mime)) {
+    if (file.size > MAX_STORY_VIDEO_BYTES) {
+      return { valid: false, message: 'Story videos must be 10 MB or smaller.' };
+    }
+    return { valid: true, mediaType: 'video' };
+  }
+
+  return {
+    valid: false,
+    message: 'Supported formats: JPG, PNG, GIF, WebP photos or MP4, WebM, MOV videos.',
+  };
+};
+
+export const validateStoryAudioFile = (file) => {
+  if (!file) {
+    return { valid: false, message: 'Please choose an audio file.' };
+  }
+  const mime = (file.type || '').toLowerCase();
+  const nameLower = (file.name || '').toLowerCase();
+  const hasAudioExt = /\.(mp3|wav|m4a|ogg|aac|webm)$/i.test(nameLower);
+  if (!ALLOWED_STORY_AUDIO_TYPES.includes(mime) && !hasAudioExt) {
+    return {
+      valid: false,
+      message: 'Unsupported audio format. Please pick an MP3, WAV, M4A, or OGG song.',
+    };
+  }
+  if (file.size > MAX_STORY_AUDIO_BYTES) {
+    return { valid: false, message: 'Music file must be 5 MB or smaller.' };
+  }
+  return { valid: true };
+};
+
+export const validateStoryVideoDuration = (durationSeconds) => {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return {
+      valid: false,
+      message: 'Could not read video duration. Please try another short video.',
+    };
+  }
+  if (durationSeconds > MAX_STORY_VIDEO_SECONDS + 0.5) {
+    return {
+      valid: false,
+      message: `Video is ${Math.ceil(durationSeconds)}s long. Story videos must be ${MAX_STORY_VIDEO_SECONDS} seconds or shorter.`,
+    };
+  }
+  return {
+    valid: true,
+    durationSeconds: Math.min(
+      MAX_STORY_VIDEO_SECONDS,
+      Math.max(1, Math.round(durationSeconds * 10) / 10)
+    ),
+  };
+};
+
+export const readVideoDurationFromFile = (file) =>
+  new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+
+    const cleanup = () => {
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(url);
+    };
+
+    video.onloadedmetadata = () => {
+      const duration = video.duration;
+      cleanup();
+      if (Number.isFinite(duration) && duration > 0) {
+        resolve(duration);
+      } else {
+        reject(new Error('Could not read video duration.'));
+      }
+    };
+
+    video.onerror = () => {
+      cleanup();
+      reject(new Error('Could not read this video file.'));
+    };
+
+    video.src = url;
+  });
+
+export const readFileAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+
+export const prepareStoryImageDataUrl = async (file) => {
+  // Preserve animated GIFs directly
+  if (file.type === 'image/gif' || typeof document === 'undefined') {
+    return readFileAsDataUrl(file);
+  }
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxWidth = 1080;
+      const maxHeight = 1920;
+      let { width, height } = img;
+
+      const scale = Math.min(1, maxWidth / width, maxHeight / height);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        readFileAsDataUrl(file).then(resolve).catch(reject);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      const outputMime = file.type === 'image/png' ? 'image/jpeg' : file.type;
+      const dataUrl = canvas.toDataURL(
+        outputMime === 'image/webp' ? 'image/webp' : 'image/jpeg',
+        0.84
+      );
+      resolve(dataUrl);
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      readFileAsDataUrl(file).then(resolve).catch(reject);
+    };
+
+    img.src = objectUrl;
+  });
+};
+
+export const formatStoryTimeAgo = (dateInput, nowMs = Date.now()) => {
+  if (!dateInput) return '';
+  const ts = new Date(dateInput).getTime();
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return '1d ago';
+};
+
+/* ==========================================================================
+   Resilient Local Fallback Store (IndexedDB)
+   Ensures stories work seamlessly even if the deployed backend doesn't have
+   /api/stories yet or is temporarily unreachable ("Failed to fetch").
+   ========================================================================== */
+const STORY_DB_NAME = 'conversa_stories_local_db';
+const STORY_STORE_NAME = 'stories';
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+const openStoryDb = () =>
+  new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(STORY_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORY_STORE_NAME)) {
+        db.createObjectStore(STORY_STORE_NAME, { keyPath: '_id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Could not open story storage'));
+  });
+
+export const saveLocalStory = async (storyRecord) => {
+  try {
+    const db = await openStoryDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORY_STORE_NAME, 'readwrite');
+      tx.objectStore(STORY_STORE_NAME).put(storyRecord);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Fallback ignored if IndexedDB is blocked
+  }
+  return storyRecord;
+};
+
+export const loadLocalStories = async () => {
+  try {
+    const db = await openStoryDb();
+    const all = await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORY_STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORY_STORE_NAME).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+
+    const nowMs = Date.now();
+    const active = [];
+    const expiredIds = [];
+    for (const item of all) {
+      if (new Date(item.expiresAt || 0).getTime() > nowMs) {
+        active.push(item);
+      } else {
+        expiredIds.push(item._id);
+      }
+    }
+
+    if (expiredIds.length > 0) {
+      const tx = db.transaction(STORY_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORY_STORE_NAME);
+      expiredIds.forEach((id) => store.delete(id));
+    }
+
+    return active.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  } catch {
+    return [];
+  }
+};
+
+export const deleteLocalStory = async (storyId) => {
+  try {
+    const db = await openStoryDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORY_STORE_NAME, 'readwrite');
+      tx.objectStore(STORY_STORE_NAME).delete(storyId);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore
+  }
+};
+
+export const buildLocalStoryGroups = (localStories, currentUserId) => {
+  const meId = String(currentUserId || '');
+  const map = new Map();
+
+  for (const item of localStories) {
+    const owner = item.user || {};
+    const ownerId = String(owner._id || item.userId || '');
+    if (!ownerId) continue;
+
+    if (!map.has(ownerId)) {
+      map.set(ownerId, {
+        user: {
+          _id: ownerId,
+          fullName: owner.fullName || 'You',
+          username: owner.username || '',
+          avatar: owner.avatar || '',
+        },
+        isOwn: ownerId === meId,
+        stories: [],
+        hasUnviewed: false,
+        latestCreatedAt: item.createdAt,
+      });
+    }
+
+    const group = map.get(ownerId);
+    group.stories.push({
+      ...item,
+      viewedByMe: ownerId === meId ? true : Boolean(item.viewedByMe),
+    });
+    if (ownerId !== meId && !item.viewedByMe) {
+      group.hasUnviewed = true;
+    }
+    if (new Date(item.createdAt) > new Date(group.latestCreatedAt || 0)) {
+      group.latestCreatedAt = item.createdAt;
+    }
+  }
+
+  return Array.from(map.values());
+};
+
+export const mergeStoryGroups = (serverGroups = [], localGroups = []) => {
+  const byUserId = new Map();
+
+  for (const group of serverGroups) {
+    const uid = String(group.user?._id || '');
+    if (!uid) continue;
+    byUserId.set(uid, {
+      ...group,
+      stories: [...(group.stories || [])],
+    });
+  }
+
+  for (const lGroup of localGroups) {
+    const uid = String(lGroup.user?._id || '');
+    if (!uid) continue;
+    if (!byUserId.has(uid)) {
+      byUserId.set(uid, {
+        ...lGroup,
+        stories: [...(lGroup.stories || [])],
+      });
+    } else {
+      const existing = byUserId.get(uid);
+      const seenIds = new Set(existing.stories.map((s) => s._id));
+      for (const st of lGroup.stories || []) {
+        if (!seenIds.has(st._id)) {
+          existing.stories.push(st);
+        }
+      }
+      existing.stories.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+      existing.hasUnviewed = existing.stories.some((s) => !s.viewedByMe);
+    }
+  }
+
+  return Array.from(byUserId.values()).sort((a, b) => {
+    if (a.isOwn && !b.isOwn) return -1;
+    if (!a.isOwn && b.isOwn) return 1;
+    if (a.hasUnviewed && !b.hasUnviewed) return -1;
+    if (!a.hasUnviewed && b.hasUnviewed) return 1;
+    return new Date(b.latestCreatedAt || 0) - new Date(a.latestCreatedAt || 0);
+  });
+};
+
+const isNetworkOrMissingRouteError = (err) => {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('unexpected error') ||
+    msg.includes('cannot post') ||
+    msg.includes('cannot get') ||
+    msg.includes('not found') ||
+    msg.includes('404') ||
+    msg.includes('503')
+  );
+};
+
+export const fetchStoriesResilient = async (apiClient, currentUserId) => {
+  let serverGroups = [];
+  try {
+    const res = await apiClient.getStories();
+    if (res?.success && Array.isArray(res.storyGroups)) {
+      serverGroups = res.storyGroups;
+    }
+  } catch {
+    // Fall back gracefully to local stories
+  }
+  const localStories = await loadLocalStories();
+  const localGroups = buildLocalStoryGroups(localStories, currentUserId);
+  return mergeStoryGroups(serverGroups, localGroups);
+};
+
+export const publishStoryResilient = async (apiClient, storyPayload, currentUser) => {
+  try {
+    const res = await apiClient.createStory(storyPayload);
+    if (res?.success && res.story) {
+      return { story: res.story, savedLocally: false };
+    }
+  } catch (err) {
+    if (!isNetworkOrMissingRouteError(err)) {
+      throw err;
+    }
+  }
+
+  // Fallback: save directly to IndexedDB so upload succeeds without "Failed to fetch"
+  const now = new Date();
+  const localStory = {
+    _id: `local-story-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    userId: String(currentUser?._id || 'me'),
+    user: {
+      _id: String(currentUser?._id || 'me'),
+      fullName: currentUser?.fullName || 'You',
+      username: currentUser?.username || '',
+      avatar: currentUser?.avatar || '',
+    },
+    mediaType: storyPayload.mediaType,
+    mediaUrl: storyPayload.mediaUrl,
+    caption: storyPayload.caption || '',
+    textOverlay: storyPayload.textOverlay?.text ? storyPayload.textOverlay : null,
+    music: storyPayload.music?.type ? storyPayload.music : null,
+    durationSeconds:
+      storyPayload.durationSeconds ||
+      (storyPayload.music?.type
+        ? DEFAULT_STORY_IMAGE_WITH_MUSIC_SECONDS
+        : DEFAULT_STORY_IMAGE_SECONDS),
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + STORY_TTL_MS).toISOString(),
+    viewedByMe: true,
+    viewCount: 0,
+    viewers: [],
+    isLocalFallback: true,
+  };
+
+  await saveLocalStory(localStory);
+  return { story: localStory, savedLocally: true };
+};
+
+export const deleteStoryResilient = async (apiClient, storyId) => {
+  if (String(storyId).startsWith('local-story-')) {
+    await deleteLocalStory(storyId);
+    return { success: true };
+  }
+  try {
+    return await apiClient.deleteStory(storyId);
+  } catch (err) {
+    if (isNetworkOrMissingRouteError(err)) {
+      await deleteLocalStory(storyId);
+      return { success: true };
+    }
+    throw err;
+  }
+};

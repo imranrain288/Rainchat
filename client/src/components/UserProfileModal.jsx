@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { X, Save, RefreshCw, CheckCircle2, Trash2, AlertCircle } from 'lucide-react';
+import { isValidPhone, normalizePhone } from '../services/contacts.service';
 
 const PRESET_AVATARS = [
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
@@ -17,7 +18,7 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
   const { user, updateProfile, deleteAccount } = useAuth();
 
   const [fullName, setFullName] = useState(user?.fullName || '');
-  const [bio, setBio] = useState(user?.bio || '');
+  const [phone, setPhone] = useState(user?.phone || '');
   const [avatar, setAvatar] = useState(user?.avatar || '');
   const [displayPreference, setDisplayPreference] = useState(
     user?.displayPreference || 'original'
@@ -31,13 +32,13 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
   useEffect(() => {
     if (isOpen && user) {
       setFullName(user.fullName || '');
-      setBio(user.bio || '');
+      setPhone(user.phone || '');
       setAvatar(user.avatar || '');
       setDisplayPreference(user.displayPreference || 'original');
       setProfileError('');
       setSuccessMsg('');
     }
-  }, [isOpen, user?.fullName, user?.bio, user?.avatar, user?.displayPreference]);
+  }, [isOpen, user?.fullName, user?.phone, user?.avatar, user?.displayPreference]);
 
   if (!isOpen || !user) return null;
 
@@ -71,9 +72,20 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
       return;
     }
 
+    const trimmedPhone = phone.trim();
+    if (trimmedPhone && !isValidPhone(trimmedPhone)) {
+      setProfileError('Phone number must contain between 7 and 15 digits.');
+      return;
+    }
+
     setSaving(true);
     try {
-      await updateProfile({ fullName: trimmedName, bio, avatar, displayPreference });
+      await updateProfile({
+        fullName: trimmedName,
+        phone: trimmedPhone ? normalizePhone(trimmedPhone) : '',
+        avatar,
+        displayPreference,
+      });
       setSuccessMsg('Profile updated successfully!');
       setTimeout(() => {
         setSuccessMsg('');
@@ -103,49 +115,45 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card profile-settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 className="modal-title"> Profile Settings</h3>
-          <button type="button" className="icon-btn" onClick={onClose}>
-            <X size={10} />
+          <h3 className="modal-title">Profile Settings</h3>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close profile settings">
+            <X size={18} />
           </button>
         </div>
 
         {successMsg && (
           <div className="alert-box alert-success">
-            <CheckCircle2 size={10} />
+            <CheckCircle2 size={16} />
             <span>{successMsg}</span>
           </div>
         )}
 
         {profileError && (
           <div className="alert-box alert-error">
-            <AlertCircle size={18} />
+            <AlertCircle size={16} />
             <span>{profileError}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form className="profile-settings-form" onSubmit={handleSubmit}>
           {/* Avatar Preview */}
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '1.25rem' }}>
-            <div className="avatar-wrapper" style={{ width: 72, height: 72, marginBottom: '0.75rem' }}>
+          <div className="profile-avatar-section">
+            <div className="avatar-wrapper profile-avatar-preview">
               <img src={avatar} alt={fullName} className="avatar-img" />
             </div>
             <button type="button" className="demo-pill" onClick={handleRandomize}>
-              <RefreshCw size={14} />
+              <RefreshCw size={13} />
               <span>Random Avatar</span>
             </button>
           </div>
-
-          {/* Preset Avatars */}
-          
 
           <div className="form-group">
             <label className="form-label">Full Name</label>
             <input
               type="text"
               className="text-input"
-              style={{ paddingLeft: '1rem' }}
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               required
@@ -157,37 +165,37 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
             <input
               type="text"
               className="text-input"
-              style={{ paddingLeft: '1rem', opacity: 0.6 }}
+              style={{ opacity: 0.65 }}
               value={`@${user.username}`}
               disabled
             />
           </div>
 
-<div className="form-group">
-            <label className="form-label">email (Immutable)</label>
-            <input
-              type="text"
-              className="text-input"
-              style={{ paddingLeft: '1rem', opacity: 0.6 }}
-              value={`@${user.email}`}
-              disabled
-            />
-          </div>
           <div className="form-group">
-            <label className="form-label"> Status</label>
+            <label className="form-label">Email (Immutable)</label>
             <input
               type="text"
               className="text-input"
-              style={{ paddingLeft: '1rem' }}
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              maxLength={120}
-              placeholder="What's on your mind?"
+              style={{ opacity: 0.65 }}
+              value={user.email || ''}
+              disabled
             />
           </div>
 
           <div className="form-group">
-            <label className="form-label">Message Display & Translation (Code-Switch Chat)</label>
+            <label className="form-label">Phone</label>
+            <input
+              type="tel"
+              className="text-input"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              maxLength={24}
+              placeholder="Add your phone number"
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Message Display & Translation</label>
             <div className="script-preference-group" role="radiogroup" aria-label="Message Display Script and Translation">
               {[
                 { value: 'original', label: 'Original', hint: 'As typed' },
@@ -213,7 +221,7 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
           </div>
 
           <button type="submit" className="btn-primary" disabled={saving}>
-            <Save size={18} />
+            <Save size={16} />
             <span>{saving ? 'Saving...' : 'Save Changes'}</span>
           </button>
         </form>
@@ -225,16 +233,17 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
             onClick={handleDeleteAccount}
             disabled={saving || deleting}
           >
-            <Trash2 size={17} />
+            <Trash2 size={15} />
             <span>{deleting ? 'Deleting account...' : 'Delete account'}</span>
           </button>
           {deleteError && (
-            <div className="alert-box alert-error" role="alert" style={{ marginTop: '0.75rem' }}>
-              <AlertCircle size={18} />
+            <div className="alert-box alert-error" role="alert" style={{ marginTop: '0.6rem' }}>
+              <AlertCircle size={16} />
               <span>{deleteError}</span>
             </div>
           )}
-</section>
-</div>
-</div>
-)};
+        </section>
+      </div>
+    </div>
+  )
+};

@@ -28,6 +28,20 @@ const userSchema = new mongoose.Schema(
                 'Email must start with a letter and follow a valid email format',
             ],
         },
+        phone: {
+            type: String,
+            trim: true,
+            unique: true,
+            sparse: true,
+            default: undefined,
+        },
+        phoneNormalized: {
+            type: String,
+            trim: true,
+            sparse: true,
+            index: true,
+            default: undefined,
+        },
         password: {
             type: String,
             required: [true, 'Password is required'],
@@ -72,6 +86,44 @@ const userSchema = new mongoose.Schema(
         blockedUsers: [{
             type: mongoose.Schema.Types.ObjectId,
             ref: 'User',
+        }],
+        contacts: [{
+            name: {
+                type: String,
+                trim: true,
+                maxlength: 80,
+                required: true,
+            },
+            phone: {
+                type: String,
+                trim: true,
+                maxlength: 30,
+                default: '',
+            },
+            phoneNormalized: {
+                type: String,
+                trim: true,
+                default: '',
+            },
+            email: {
+                type: String,
+                trim: true,
+                lowercase: true,
+                default: '',
+            },
+            linkedUserId: {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'User',
+                default: null,
+            },
+            invited: {
+                type: Boolean,
+                default: false,
+            },
+            createdAt: {
+                type: Date,
+                default: Date.now,
+            },
         }],
     },
     { timestamps: true }

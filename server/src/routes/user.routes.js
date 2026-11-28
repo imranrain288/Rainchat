@@ -9,12 +9,18 @@ import {
 	getEncryptionPublicKey,
 	registerEncryptionPublicKey,
 	resetEncryptionPublicKey,
+	getContacts,
+	addContact,
+	removeContact,
 } from '../controllers/user.controller.js';
 import { protectRoute } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
 
 router.get('/', protectRoute, getUsersForSidebar);
+router.get('/contacts', protectRoute, getContacts);
+router.post('/contacts', protectRoute, addContact);
+router.delete('/contacts/:contactId', protectRoute, removeContact);
 router.post('/groups', protectRoute, createGroup);
 router.get('/encryption-key', protectRoute, getEncryptionPublicKey);
 router.post('/encryption-key/reset', protectRoute, resetEncryptionPublicKey);

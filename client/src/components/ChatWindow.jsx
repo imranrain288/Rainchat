@@ -4,12 +4,45 @@ import { useChat } from '../context/ChatContext';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { MessageInput } from './MessageInput';
-import { ChevronLeft, Check, CheckCheck, Reply, Pencil, Trash2, Star, X, MoreVertical, Eraser, Ban, FileText, UsersRound, Phone, Video, PhoneCall, Languages, RotateCcw, CalendarClock, Clock, Send, BarChart2, ShieldAlert, Eye, EyeOff, Flag, Pin, PinOff } from 'lucide-react';
+import { ContactProfileModal } from './ContactProfileModal';
+import { ChevronLeft, Check, CheckCheck, CheckSquare, Reply, Pencil, Trash2, Star, X, MoreVertical, Eraser, Ban, FileText, UsersRound, User, Phone, Video, PhoneCall, Languages, RotateCcw, CalendarClock, Clock, Send, BarChart2, Plus, ShieldAlert, Eye, EyeOff, Flag, Pin, PinOff, Palette } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 import { useEncryption } from '../context/EncryptionContext';
 import { api } from '../services/api';
 import { convert } from '../services/transliteration/index.js';
 import { analyzeMessageContent } from '../services/spamFilter.service';
+import { parseMessageSegments, openExternalUrl } from '../services/linkify';
+
+const renderTextWithLinks = (text) => {
+  if (typeof text !== 'string' || !text) return text;
+  const segments = parseMessageSegments(text);
+  if (segments.length === 1 && segments[0].type === 'text') {
+    return text;
+  }
+  return segments.map((segment, index) => {
+    if (segment.type === 'link') {
+      return (
+        <a
+          key={`${segment.href}-${index}`}
+          href={segment.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="chat-message-link"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (window.ConversaNative?.openExternalUrl) {
+              e.preventDefault();
+              openExternalUrl(segment.href);
+            }
+          }}
+        >
+          {segment.text}
+        </a>
+      );
+    }
+    return <React.Fragment key={`txt-${index}`}>{segment.value}</React.Fragment>;
+  });
+};
 
 const TRANSLATE_OPTIONS = [
   { value: 'english', label: 'English' },
@@ -17,6 +50,16 @@ const TRANSLATE_OPTIONS = [
   { value: 'hindi', label: 'हिन्दी' },
   { value: 'devanagari', label: 'देवनागरी' },
   { value: 'roman', label: 'Roman' },
+];
+
+const LIGHT_CHAT_BG_STORAGE_KEY = 'conversa_light_chat_bg';
+const LIGHT_CHAT_BG_OPTIONS = [
+  { value: '#e2f6ed', label: 'Mint (#e2f6ed)' },
+  { value: '#feffef', label: 'Cream (#feffef)' },
+  { value: '#dde6ff', label: 'Periwinkle (#dde6ff)' },
+  { value: '#c4ebea', label: 'Aqua (#c4ebea)' },
+  { value: '#ffe2fe', label: 'Lavender (#ffe2fe)' },
+  { value: '#E5D3AF', label: 'Default' },
 ];
 
 const PollCard = ({ message, currentUserId, onVote, onClose }) => {
@@ -131,6 +174,7 @@ export const ChatWindow = ({ onBackToSidebar }) => {
     scheduleMessage,
     cancelScheduledMessage,
     sendScheduledMessageNow,
+    createPoll,
     votePoll,
     closePoll,
     reportMessage,
@@ -163,6 +207,107 @@ export const ChatWindow = ({ onBackToSidebar }) => {
   const [scheduleDate, setScheduleDate] = useState('');
   const [scheduleError, setScheduleError] = useState('');
   const [scheduleSubmitting, setScheduleSubmitting] = useState(false);
+  const [isPollModalOpen, setIsPollModalOpen] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptions, setPollOptions] = useState(['', '']);
+  const [pollAllowMultiple, setPollAllowMultiple] = useState(false);
+  const [pollSubmitting, setPollSubmitting] = useState(false);
+  const [pollError, setPollError] = useState('');
+  const [isProfileViewerOpen, setIsProfileViewerOpen] = useState(false);
+  const [isSelectChatMode, setIsSelectChatMode] = useState(false);
+  const [selectedMessageIds, setSelectedMessageIds] = useState([]);
+  const [chatLightBg, setChatLightBg] = useState(() => localStorage.getItem(LIGHT_CHAT_BG_STORAGE_KEY) || '#E5D3AF');
+
+  const handleSelectChatLightBg = (color) => {
+    setChatLightBg(color);
+    localStorage.setItem(LIGHT_CHAT_BG_STORAGE_KEY, color);
+    document.documentElement.style.setProperty('--chat-light-bg', color);
+  };
+
+  useEffect(() => {
+    if (chatLightBg) {
+      document.documentElement.style.setProperty('--chat-light-bg', chatLightBg);
+    }
+  }, [chatLightBg]);
+
+  useEffect(() => {
+    setIsProfileViewerOpen(false);
+    setIsSelectChatMode(false);
+    setSelectedMessageIds([]);
+  }, [selectedUser?._id]);
+
+  useEffect(() => {
+    if (!isSelectChatMode) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setIsSelectChatMode(false);
+        setSelectedMessageIds([]);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isSelectChatMode]);
+
+  const exitSelectChatMode = () => {
+    setIsSelectChatMode(false);
+    setSelectedMessageIds([]);
+  };
+
+  const toggleSelectMessage = (messageId) => {
+    setSelectedMessageIds((prev) =>
+      prev.includes(messageId)
+        ? prev.filter((id) => id !== messageId)
+        : [...prev, messageId]
+    );
+  };
+
+  const handleAddPollOption = () => {
+    if (pollOptions.length >= 10) return;
+    setPollOptions((prev) => [...prev, '']);
+  };
+
+  const handleRemovePollOption = (idx) => {
+    if (pollOptions.length <= 2) return;
+    setPollOptions((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handlePollOptionChange = (idx, value) => {
+    setPollOptions((prev) => {
+      const copy = [...prev];
+      copy[idx] = value;
+      return copy;
+    });
+  };
+
+  const handleCreatePollSubmit = async (e) => {
+    e?.preventDefault();
+    const trimmedQuestion = pollQuestion.trim();
+    if (!trimmedQuestion) {
+      setPollError('Please enter a question for the poll.');
+      return;
+    }
+
+    const validOptions = pollOptions.map((o) => o.trim()).filter(Boolean);
+    if (validOptions.length < 2) {
+      setPollError('Please provide at least 2 non-empty options.');
+      return;
+    }
+
+    try {
+      setPollSubmitting(true);
+      setPollError('');
+      await createPoll(trimmedQuestion, validOptions, pollAllowMultiple);
+      setPollQuestion('');
+      setPollOptions(['', '']);
+      setPollAllowMultiple(false);
+      setIsPollModalOpen(false);
+    } catch (err) {
+      console.error('Failed to create poll:', err);
+      setPollError(err.message || 'Failed to create poll.');
+    } finally {
+      setPollSubmitting(false);
+    }
+  };
 
   // Close conversation action menu when clicking outside or pressing Escape
   useEffect(() => {
@@ -192,7 +337,7 @@ export const ChatWindow = ({ onBackToSidebar }) => {
   }, [isChatMenuOpen]);
 
   const setScheduleQuickPreset = (minutes) => {
-    const d = new Date(Date.now() + minutes * 60 * 1000);
+    const d = new Date(Date.now() + (minutes * 60 + 30) * 1000);
     const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     setScheduleDate(localIso);
     setScheduleError('');
@@ -249,9 +394,9 @@ export const ChatWindow = ({ onBackToSidebar }) => {
 
   const currentScheduledMessages = (scheduledMessages || []).filter((msg) => {
     if (selectedUser?.isGroup) {
-      return String(msg.conversationId) === String(selectedUser._id);
+      return String(msg.conversationId?._id || msg.conversationId) === String(selectedUser._id);
     }
-    return String(msg.receiverId) === String(selectedUser?._id);
+    return String(msg.receiverId?._id || msg.receiverId) === String(selectedUser?._id);
   });
 
   const getDefaultTranslateTarget = (sourceText, msg) => {
@@ -438,6 +583,59 @@ export const ChatWindow = ({ onBackToSidebar }) => {
     }
   };
 
+  const selectedMessagesList = (messages || []).filter(
+    (msg) => selectedMessageIds.includes(msg._id) && !['call', 'deleted'].includes(msg.messageType)
+  );
+  const singleSelectedMessage = selectedMessagesList.length === 1 ? selectedMessagesList[0] : null;
+  const singleSelectedIsMe = singleSelectedMessage
+    ? String(singleSelectedMessage.senderId?._id || singleSelectedMessage.senderId) === currentUser?._id
+    : false;
+  const canEditSingleSelected = Boolean(
+    singleSelectedMessage &&
+      singleSelectedIsMe &&
+      !['image', 'document', 'audio', 'poll'].includes(singleSelectedMessage.messageType) &&
+      !singleSelectedMessage.decryptionFailed
+  );
+  const deletableSelectedMessages = selectedMessagesList.filter(
+    (msg) => String(msg.senderId?._id || msg.senderId) === currentUser?._id
+  );
+  const allSelectedAreFavorited =
+    selectedMessagesList.length > 0 &&
+    selectedMessagesList.every((msg) => msg.favoritedBy?.some((userId) => userId === currentUser?._id));
+
+  const handleBulkStarSelected = async () => {
+    if (selectedMessagesList.length === 0) return;
+    try {
+      setActionError('');
+      for (const msg of selectedMessagesList) {
+        const isFav = msg.favoritedBy?.some((userId) => userId === currentUser?._id);
+        if (allSelectedAreFavorited || !isFav) {
+          await toggleFavoriteMessage(msg._id);
+        }
+      }
+    } catch (error) {
+      setActionError(error.message || 'Could not update starred messages.');
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (deletableSelectedMessages.length === 0) return;
+    const promptText =
+      deletableSelectedMessages.length === 1
+        ? 'Delete this message?'
+        : `Delete ${deletableSelectedMessages.length} selected messages?`;
+    if (!window.confirm(promptText)) return;
+    try {
+      setActionError('');
+      for (const msg of deletableSelectedMessages) {
+        await deleteMessage(msg._id);
+      }
+      setSelectedMessageIds([]);
+    } catch (error) {
+      setActionError(error.message || 'Could not delete selected messages.');
+    }
+  };
+
   const handleTogglePin = async () => {
     setIsChatMenuOpen(false);
     try {
@@ -501,37 +699,45 @@ export const ChatWindow = ({ onBackToSidebar }) => {
             <ChevronLeft size={24} />
           </button>
 
-          <div className="avatar-wrapper" style={{ width: 42, height: 42 }}>
-            {selectedUser.isGroup ? <UsersRound size={22} /> : <img
-              src={
-                selectedUser.avatar ||
-                `https://api.dicebear.com/7.x/notionists/svg?seed=${selectedUser.username}&backgroundColor=b6e3f4`
-              }
-              alt={selectedUser.fullName}
-              className="avatar-img"
-            />}
-            {!selectedUser.isGroup && <span className={`status-badge ${isOnline ? 'online' : 'offline'}`} />}
-          </div>
+          <button
+            type="button"
+            className="chat-recipient-trigger"
+            onClick={() => setIsProfileViewerOpen(true)}
+            title={selectedUser.isGroup ? 'View group info' : `View ${selectedUser.fullName}'s profile`}
+            aria-label={selectedUser.isGroup ? 'View group info' : `View ${selectedUser.fullName}'s profile`}
+          >
+            <div className="avatar-wrapper" style={{ width: 42, height: 42 }}>
+              {selectedUser.isGroup ? <UsersRound size={22} /> : <img
+                src={
+                  selectedUser.avatar ||
+                  `https://api.dicebear.com/7.x/notionists/svg?seed=${selectedUser.username}&backgroundColor=b6e3f4`
+                }
+                alt={selectedUser.fullName}
+                className="avatar-img"
+              />}
+              {!selectedUser.isGroup && <span className={`status-badge ${isOnline ? 'online' : 'offline'}`} />}
+            </div>
 
-          <div>
-            <div className="chat-recipient-name">
-              <span>{selectedUser.fullName}</span>
+            <div className="chat-recipient-trigger-text">
+              <div className="chat-recipient-name">
+                <span>{selectedUser.fullName}</span>
+              </div>
+              <div className="chat-recipient-status">
+                {currentUser?.displayPreference && currentUser.displayPreference !== 'original' && (
+                  <span className="codeswitch-active-pill" title={`Reading messages code-switched to: ${currentUser.displayPreference}`}>
+                    <Languages size={11} /> {currentUser.displayPreference}
+                  </span>
+                )}
+                {!selectedUser.isGroup && <><span className={`status-dot ${isOnline ? 'online' : 'offline'}`} /><span>{isOnline ? 'Active now' : 'Offline'}</span></>}
+                {selectedUser.isGroup && <span>{selectedUser.participants?.length || 0} members</span>}
+                {!selectedUser.isGroup && selectedUser.bio && (
+                  <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>
+                    • {selectedUser.bio}
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="chat-recipient-status">
-              {currentUser?.displayPreference && currentUser.displayPreference !== 'original' && (
-                <span className="codeswitch-active-pill" title={`Reading messages code-switched to: ${currentUser.displayPreference}`}>
-                  <Languages size={11} /> {currentUser.displayPreference}
-                </span>
-              )}
-              {!selectedUser.isGroup && <><span className={`status-dot ${isOnline ? 'online' : 'offline'}`} /><span>{isOnline ? 'Active now' : 'Offline'}</span></>}
-              {selectedUser.isGroup && <span>{selectedUser.participants?.length || 0} members</span>}
-              {!selectedUser.isGroup && selectedUser.bio && (
-                <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>
-                  • {selectedUser.bio}
-                </span>
-              )}
-            </div>
-          </div>
+          </button>
         </div>
 
         <div className="chat-header-actions">
@@ -579,6 +785,29 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                   role="menuitem"
                   onClick={() => {
                     setIsChatMenuOpen(false);
+                    setIsProfileViewerOpen(true);
+                  }}
+                >
+                  {selectedUser.isGroup ? <UsersRound size={16} /> : <User size={16} />} {selectedUser.isGroup ? 'Group info' : 'View profile'}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsChatMenuOpen(false);
+                    setIsSelectChatMode((prev) => {
+                      if (prev) setSelectedMessageIds([]);
+                      return !prev;
+                    });
+                  }}
+                >
+                  <CheckSquare size={16} /> {isSelectChatMode ? 'Exit select chat' : 'Select chat'}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsChatMenuOpen(false);
                     setIsScheduledModalOpen(true);
                     setScheduleError('');
                     if (currentScheduledMessages.length === 0) {
@@ -591,9 +820,53 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                 >
                   <CalendarClock size={16} /> Scheduled messages {currentScheduledMessages.length > 0 ? `(${currentScheduledMessages.length})` : ''}
                 </button>
+                {selectedUser.isGroup && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsChatMenuOpen(false);
+                      setPollQuestion('');
+                      setPollOptions(['', '']);
+                      setPollAllowMultiple(false);
+                      setPollError('');
+                      setIsPollModalOpen(true);
+                    }}
+                  >
+                    <BarChart2 size={16} /> Create poll
+                  </button>
+                )}
                 <button type="button" role="menuitem" onClick={handleTogglePin}>
                   {selectedUser.isPinned ? <PinOff size={16} /> : <Pin size={16} />} {selectedUser.isPinned ? 'Unpin conversation' : 'Pin conversation'}
                 </button>
+                <div className="chat-bg-picker-section" role="group" aria-label="Chat background color for light theme">
+                  <div className="chat-bg-picker-label">
+                    <Palette size={15} />
+                    <span>Chat background (Light)</span>
+                  </div>
+                  <div className="chat-bg-swatch-row">
+                    {LIGHT_CHAT_BG_OPTIONS.map((option) => {
+                      const isActive = chatLightBg.toLowerCase() === option.value.toLowerCase();
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className={`chat-bg-swatch ${isActive ? 'active' : ''}`}
+                          style={{ backgroundColor: option.value }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectChatLightBg(option.value);
+                          }}
+                          title={option.label}
+                          aria-label={`Set chat background to ${option.label}`}
+                          aria-pressed={isActive}
+                        >
+                          {isActive && <Check size={12} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); handleClearHistory(); }}>
                   <Eraser size={16} /> Clear history
                 </button>
@@ -639,6 +912,98 @@ export const ChatWindow = ({ onBackToSidebar }) => {
         </div>
       )}
 
+      {isSelectChatMode && (
+        <div className="select-chat-banner" role="region" aria-label="Select chat actions">
+          <div className="select-chat-banner-left">
+            <CheckSquare size={16} />
+            <span>
+              {selectedMessagesList.length > 0
+                ? `${selectedMessagesList.length} selected`
+                : 'Select chat'}
+            </span>
+          </div>
+          <div className="select-chat-banner-actions">
+            {singleSelectedMessage && (
+              <button
+                type="button"
+                className="select-chat-action-btn"
+                onClick={() => {
+                  setReplyTo(singleSelectedMessage);
+                  exitSelectChatMode();
+                }}
+                title="Reply"
+                aria-label="Reply to selected message"
+              >
+                <Reply size={15} />
+                <span>Reply</span>
+              </button>
+            )}
+            {canEditSingleSelected && (
+              <button
+                type="button"
+                className="select-chat-action-btn"
+                onClick={() => {
+                  setEditingMessageId(singleSelectedMessage._id);
+                  setEditContent(singleSelectedMessage.originalContent || singleSelectedMessage.content);
+                  exitSelectChatMode();
+                }}
+                title="Edit"
+                aria-label="Edit selected message"
+              >
+                <Pencil size={15} />
+                <span>Edit</span>
+              </button>
+            )}
+            {selectedMessagesList.length > 0 && (
+              <button
+                type="button"
+                className={`select-chat-action-btn ${allSelectedAreFavorited ? 'favorited' : ''}`}
+                onClick={handleBulkStarSelected}
+                title={allSelectedAreFavorited ? 'Remove star' : 'Star selected'}
+                aria-label={allSelectedAreFavorited ? 'Remove star from selected' : 'Star selected messages'}
+              >
+                <Star size={15} fill={allSelectedAreFavorited ? 'currentColor' : 'none'} />
+                <span>Starred</span>
+              </button>
+            )}
+            {deletableSelectedMessages.length > 0 && (
+              <button
+                type="button"
+                className="select-chat-action-btn danger"
+                onClick={handleBulkDeleteSelected}
+                title="Delete selected"
+                aria-label="Delete selected messages"
+              >
+                <Trash2 size={15} />
+                <span>Delete</span>
+              </button>
+            )}
+            {singleSelectedMessage && !singleSelectedIsMe && (
+              <button
+                type="button"
+                className={`select-chat-action-btn ${singleSelectedMessage.safetyAlert?.reportedBy?.includes(currentUser?._id) ? 'favorited' : ''}`}
+                onClick={() => handleReport(singleSelectedMessage._id)}
+                title={singleSelectedMessage.safetyAlert?.reportedBy?.includes(currentUser?._id) ? 'Reported by you' : 'Report message'}
+                aria-label="Report selected message"
+              >
+                <Flag size={15} />
+                <span>Report</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="select-chat-done-btn"
+              onClick={exitSelectChatMode}
+              title="Cancel select chat"
+              aria-label="Cancel select chat"
+            >
+              <X size={15} />
+              <span>Cancel</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Message Feed Container */}
       <div className="messages-container">
         {loadingMessages ? (
@@ -667,10 +1032,29 @@ export const ChatWindow = ({ onBackToSidebar }) => {
               : (!isMe && msg.content && !msg.decryptionFailed ? analyzeMessageContent(msg.content) : null);
             const isFlaggedHarmful = Boolean(safetyCheck?.isFlagged || safetyCheck?.isHarmful);
             const isSafetyRevealed = Boolean(revealedSafetyMessages[msg._id]);
+            const canSelectMessage = !['call', 'deleted'].includes(msg.messageType);
+            const isMessageSelected = isSelectChatMode && selectedMessageIds.includes(msg._id);
             return (
               <React.Fragment key={msg._id}>
                 {startsNewDay && <div className="date-divider"><div className="date-divider-line" /><span className="date-divider-pill">{formatDateDivider(msg.createdAt)}</span></div>}
-                <div className={`message-row ${isMe ? 'me' : 'them'} ${msg.messageType === 'call' ? 'call-event-row' : ''}`}>
+                <div
+                  className={`message-row ${isMe ? 'me' : 'them'} ${msg.messageType === 'call' ? 'call-event-row' : ''} ${isSelectChatMode && canSelectMessage ? 'select-mode' : ''} ${isMessageSelected ? 'selected' : ''}`}
+                  onClick={isSelectChatMode && canSelectMessage ? () => toggleSelectMessage(msg._id) : undefined}
+                >
+                  {isSelectChatMode && canSelectMessage && (
+                    <button
+                      type="button"
+                      className={`message-select-toggle ${isMessageSelected ? 'checked' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleSelectMessage(msg._id);
+                      }}
+                      aria-label={isMessageSelected ? 'Deselect message' : 'Select message'}
+                      aria-pressed={isMessageSelected}
+                    >
+                      {isMessageSelected && <Check size={12} />}
+                    </button>
+                  )}
                   {!isMe && msg.messageType !== 'call' && (
                     <div className="avatar-wrapper" style={{ width: 32, height: 32, alignSelf: 'flex-end' }}>
                       <img
@@ -784,7 +1168,7 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                               />
                             ) : (
                               <div className="message-text-block">
-                                <span>{shownOriginals[String(msg._id)] ? (msg.originalContent ?? msg.content) : msg.content}</span>
+                                <span>{renderTextWithLinks(shownOriginals[String(msg._id)] ? (msg.originalContent ?? msg.content) : msg.content)}</span>
                                 <div className="message-inline-tools">
                                   {msg.isTransliterated && msg.originalContent && msg.originalContent !== msg.content && (
                                     <button
@@ -845,7 +1229,7 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                                     <div className="message-translation-body">
                                       {messageTranslations[String(msg._id)]?.loading
                                         ? 'Translating…'
-                                        : messageTranslations[String(msg._id)]?.text}
+                                        : renderTextWithLinks(messageTranslations[String(msg._id)]?.text)}
                                     </div>
                                   </div>
                                 )}
@@ -855,56 +1239,6 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                         )}
                       </>}
                     </div>
-                    {!['call', 'deleted'].includes(msg.messageType) && <div className="message-action-row">
-                      <button type="button" onClick={() => setReplyTo(msg)} title="Reply" aria-label="Reply to message">
-                        <Reply size={15} />
-                      </button>
-                      {!isMe && (
-                        <button
-                          type="button"
-                          className={msg.safetyAlert?.reportedBy?.includes(currentUser?._id) ? 'favorited' : ''}
-                          onClick={() => handleReport(msg._id)}
-                          title={msg.safetyAlert?.reportedBy?.includes(currentUser?._id) ? 'Reported by you' : 'Report harmful or spam message'}
-                          aria-label="Report message"
-                        >
-                          <Flag size={14} />
-                        </button>
-                      )}
-                      {!['image', 'document', 'audio'].includes(msg.messageType) && !msg.decryptionFailed && (
-                        <button
-                          type="button"
-                          onClick={() => handleTranslateMessage(msg)}
-                          title="Translate message"
-                          aria-label="Translate message"
-                        >
-                          <Languages size={14} />
-                        </button>
-                      )}
-                      {isMe && !['image', 'document', 'audio'].includes(msg.messageType) && editingMessageId !== msg._id && (
-                        <button
-                          type="button"
-                          onClick={() => { setEditingMessageId(msg._id); setEditContent(msg.originalContent || msg.content); }}
-                          title="Edit message"
-                          aria-label="Edit message"
-                        >
-                          <Pencil size={14} />
-                        </button>
-                      )}
-                      {isMe && (
-                        <button type="button" onClick={() => handleDelete(msg._id)} title="Delete message" aria-label="Delete message">
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className={isFavorite ? 'favorited' : ''}
-                        onClick={() => handleFavorite(msg._id)}
-                        title={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-                        aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-                      >
-                        <Star size={14} fill={isFavorite ? 'currentColor' : 'none'} />
-                      </button>
-                    </div>}
                     <div className="message-meta">
                       <span>{formatMessageTime(msg.createdAt)}</span>
                       {msg.edited && <span>Edited</span>}
@@ -1190,6 +1524,137 @@ export const ChatWindow = ({ onBackToSidebar }) => {
         </div>,
         document.body
       )}
+
+      {/* Create Poll Modal (Group Chats) */}
+      {isPollModalOpen && createPortal(
+        <div className="camera-modal-backdrop" onClick={() => !pollSubmitting && setIsPollModalOpen(false)}>
+          <div className="schedule-modal-card poll-modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="poll-modal-title">
+            <div className="schedule-modal-header">
+              <div className="schedule-modal-title" id="poll-modal-title">
+                <BarChart2 size={20} className="schedule-title-icon" />
+                <span>Create a Poll</span>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setIsPollModalOpen(false)}
+                disabled={pollSubmitting}
+                title="Close"
+                aria-label="Close poll modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreatePollSubmit}>
+              <div className="schedule-modal-body">
+                <div className="poll-field-group">
+                  <label htmlFor="poll-question-input" className="schedule-section-label">
+                    Question:
+                  </label>
+                  <input
+                    id="poll-question-input"
+                    type="text"
+                    className="schedule-datetime-input poll-input"
+                    placeholder="Ask a question..."
+                    value={pollQuestion}
+                    onChange={(e) => {
+                      setPollQuestion(e.target.value);
+                      setPollError('');
+                    }}
+                    maxLength={200}
+                    autoFocus
+                  />
+                </div>
+
+                <div className="poll-field-group">
+                  <span className="schedule-section-label">Options:</span>
+                  <div className="poll-options-list">
+                    {pollOptions.map((opt, idx) => (
+                      <div key={idx} className="poll-option-row">
+                        <input
+                          type="text"
+                          className="schedule-datetime-input poll-input"
+                          placeholder={`Option ${idx + 1}`}
+                          value={opt}
+                          onChange={(e) => handlePollOptionChange(idx, e.target.value)}
+                          maxLength={100}
+                        />
+                        {pollOptions.length > 2 && (
+                          <button
+                            type="button"
+                            className="poll-option-remove"
+                            onClick={() => handleRemovePollOption(idx)}
+                            title="Remove option"
+                            aria-label="Remove option"
+                          >
+                            <X size={16} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {pollOptions.length < 10 && (
+                    <button
+                      type="button"
+                      className="poll-add-option-btn"
+                      onClick={handleAddPollOption}
+                    >
+                      <Plus size={15} />
+                      <span>Add an option</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="poll-settings-row">
+                  <label className="poll-checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={pollAllowMultiple}
+                      onChange={(e) => setPollAllowMultiple(e.target.checked)}
+                    />
+                    <span>Allow multiple answers</span>
+                  </label>
+                </div>
+
+                {pollError && (
+                  <div className="schedule-error-banner">{pollError}</div>
+                )}
+              </div>
+
+              <div className="schedule-modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setIsPollModalOpen(false)}
+                  disabled={pollSubmitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary schedule-confirm-btn"
+                  disabled={pollSubmitting || !pollQuestion.trim()}
+                >
+                  {pollSubmitting ? 'Creating...' : 'Create Poll'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Read-Only Other User / Group Profile Viewer */}
+      <ContactProfileModal
+        isOpen={isProfileViewerOpen}
+        onClose={() => setIsProfileViewerOpen(false)}
+        target={selectedUser}
+        isOnline={isOnline}
+        onlineUsers={onlineUsers}
+        currentUserId={currentUser?._id}
+      />
     </main>
   );
 };

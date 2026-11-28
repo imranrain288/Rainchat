@@ -18,6 +18,7 @@ import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
 import messageRoutes from './routes/message.routes.js';
 import aiRoutes from './routes/ai.routes.js';
+import storyRoutes from './routes/story.routes.js';
 import { startScheduledMessageWorker } from './services/scheduledMessage.service.js';
 
 const PORT = process.env.PORT || 5000;
@@ -87,18 +88,44 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/ai', aiRoutes);
+app.use('/api/stories', storyRoutes);
+
+// Global JSON error handler (prevents socket resets / HTML error pages on large uploads)
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (err.type === 'entity.too.large' || err.status === 413) {
+    return res.status(413).json({
+      success: false,
+      message: 'Uploaded file is too large. Please keep videos under 10 MB and audio under 5 MB.',
+    });
+  }
+  console.error('Unhandled API error:', err.message || err);
+  return res.status(err.status || 500).json({
+    success: false,
+    message: err.message || 'Internal server error.',
+  });
+});
 
 export default app;
 
-// Start Server
-const startServer = async () => {
-  await connectDB();
-  startScheduledMessageWorker();
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection:', reason);
+});
 
+// Start Server immediately so dev restarts don't cause long ECONNREFUSED windows
+const startServer = () => {
   server.listen(PORT, () => {
     console.log(`\x1b[35m✨ Server running on http://localhost:${PORT}\x1b[0m`);
     console.log(`\x1b[36m📡 Socket.IO server ready for real-time messaging\x1b[0m`);
   });
+
+  connectDB()
+    .then((connected) => {
+      if (connected) startScheduledMessageWorker();
+    })
+    .catch((err) => {
+      console.error('Startup DB connection error:', err.message);
+    });
 };
 
 if (!process.env.VERCEL) {

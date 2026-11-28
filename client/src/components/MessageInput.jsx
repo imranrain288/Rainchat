@@ -1,11 +1,10 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useChat } from '../context/ChatContext';
 import { useAuth } from '../context/AuthContext';
-import { Send, Smile, Paperclip, X, FileText, Mic, Camera, CircleStop, Languages, RotateCcw, Check, CalendarClock, Clock, BarChart2, Plus, Sparkles, Pencil } from 'lucide-react';
+import { Send, Smile, Paperclip, X, FileText, Mic, Camera, CircleStop, Languages, RotateCcw, Check } from 'lucide-react';
 import { api } from '../services/api';
 import { convert } from '../services/transliteration/index.js';
-import { getSmartReplies } from '../services/smartReply.service';
 
 const EMOJI_CATEGORIES = {
     avatars: {
@@ -74,7 +73,7 @@ const ALLOWED_DOCUMENT_TYPES = [
 ];
 
 export const MessageInput = ({ replyTo, onClearReply }) => {
-    const { sendMessage, sendTypingStatus, selectedUser, createPoll, messages } = useChat();
+    const { sendMessage, sendTypingStatus, selectedUser } = useChat();
     const { user } = useAuth();
     const [content, setContent] = useState('');
     const [imageFile, setImageFile] = useState(null);
@@ -82,12 +81,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
     const [imageError, setImageError] = useState('');
     const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
     const [activeEmojiCat, setActiveEmojiCat] = useState('avatars');
-    const [isPollModalOpen, setIsPollModalOpen] = useState(false);
-    const [pollQuestion, setPollQuestion] = useState('');
-    const [pollOptions, setPollOptions] = useState(['', '']);
-    const [pollAllowMultiple, setPollAllowMultiple] = useState(false);
-    const [pollSubmitting, setPollSubmitting] = useState(false);
-    const [pollError, setPollError] = useState('');
     const [sending, setSending] = useState(false);
     const [isRecording, setIsRecording] = useState(false);
     const [isCameraOpen, setIsCameraOpen] = useState(false);
@@ -96,7 +89,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
     const [draftTranslated, setDraftTranslated] = useState('');
     const [isShowingOriginal, setIsShowingOriginal] = useState(false);
     const [currentDraftLang, setCurrentDraftLang] = useState('');
-    const [dismissedReplyMsgId, setDismissedReplyMsgId] = useState(null);
 
     const textareaRef = useRef(null);
     const formRef = useRef(null);
@@ -158,7 +150,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         setIsShowingOriginal(false);
         setCurrentDraftLang('');
         setImageError('');
-        setDismissedReplyMsgId(null);
     }, [selectedUser?._id]);
 
     const stopCamera = () => {
@@ -377,50 +368,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         textareaRef.current?.focus();
     };
 
-    const latestIncomingMessage = useMemo(() => {
-        if (!messages || messages.length === 0 || !user?._id) return null;
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-            const m = messages[i];
-            if (!m || ['call', 'deleted', 'poll'].includes(m.messageType)) continue;
-            if (m.senderId === user._id) {
-                return null;
-            }
-            if (m.content && !m.decryptionFailed) {
-                return m;
-            }
-        }
-        return null;
-    }, [messages, user?._id]);
-
-    const smartReplies = useMemo(() => {
-        if (!latestIncomingMessage || latestIncomingMessage._id === dismissedReplyMsgId) {
-            return [];
-        }
-        if (content.trim() || imageFile || isRecording) {
-            return [];
-        }
-        return getSmartReplies(latestIncomingMessage.content || '');
-    }, [latestIncomingMessage, dismissedReplyMsgId, content, imageFile, isRecording]);
-
-    const handleSendSmartReply = async (replyText) => {
-        if (!replyText || sending) return;
-        try {
-            setSending(true);
-            setDismissedReplyMsgId(latestIncomingMessage?._id || true);
-            await sendMessage(replyText, 'text');
-        } catch (error) {
-            console.error('Failed to send smart reply:', error);
-        } finally {
-            setSending(false);
-        }
-    };
-
-    const handleInsertSmartReply = (replyText) => {
-        setContent(replyText);
-        setDismissedReplyMsgId(latestIncomingMessage?._id || true);
-        textareaRef.current?.focus();
-    };
-
     const handleSubmit = async (e) => {
         if (e) e.preventDefault();
         const textToSend = content.trim();
@@ -428,7 +375,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
 
         try {
             setSending(true);
-            setDismissedReplyMsgId(latestIncomingMessage?._id || true);
             sendTypingStatus(false);
             if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 
@@ -461,54 +407,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         } finally {
             setSending(false);
             textareaRef.current?.focus();
-        }
-    };
-
-    const handleAddPollOption = () => {
-        if (pollOptions.length >= 10) return;
-        setPollOptions((prev) => [...prev, '']);
-    };
-
-    const handleRemovePollOption = (idx) => {
-        if (pollOptions.length <= 2) return;
-        setPollOptions((prev) => prev.filter((_, i) => i !== idx));
-    };
-
-    const handlePollOptionChange = (idx, value) => {
-        setPollOptions((prev) => {
-            const copy = [...prev];
-            copy[idx] = value;
-            return copy;
-        });
-    };
-
-    const handleCreatePollSubmit = async (e) => {
-        e?.preventDefault();
-        const trimmedQuestion = pollQuestion.trim();
-        if (!trimmedQuestion) {
-            setPollError('Please enter a question for the poll.');
-            return;
-        }
-
-        const validOptions = pollOptions.map((o) => o.trim()).filter(Boolean);
-        if (validOptions.length < 2) {
-            setPollError('Please provide at least 2 non-empty options.');
-            return;
-        }
-
-        try {
-            setPollSubmitting(true);
-            setPollError('');
-            await createPoll(trimmedQuestion, validOptions, pollAllowMultiple);
-            setPollQuestion('');
-            setPollOptions(['', '']);
-            setPollAllowMultiple(false);
-            setIsPollModalOpen(false);
-        } catch (err) {
-            console.error('Failed to create poll:', err);
-            setPollError(err.message || 'Failed to create poll.');
-        } finally {
-            setPollSubmitting(false);
         }
     };
 
@@ -692,50 +590,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                 </div>
             )}
 
-            {/* Smart Replies Suggested Short Answers */}
-            {smartReplies.length > 0 && (
-                <div className="smart-replies-bar" role="region" aria-label="Suggested quick replies">
-                    <div className="smart-replies-header">
-                        <Sparkles size={13} className="smart-replies-sparkle-icon" />
-                        <span className="smart-replies-label">Suggested:</span>
-                    </div>
-                    <div className="smart-replies-scroll">
-                        {smartReplies.map((reply, idx) => (
-                            <div key={idx} className="smart-reply-chip-group">
-                                <button
-                                    type="button"
-                                    className="smart-reply-chip"
-                                    onClick={() => handleSendSmartReply(reply)}
-                                    disabled={sending}
-                                    title={`Send "${reply}"`}
-                                    aria-label={`Send suggested reply: ${reply}`}
-                                >
-                                    <span>{reply}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    className="smart-reply-edit-btn"
-                                    onClick={() => handleInsertSmartReply(reply)}
-                                    title={`Edit "${reply}" in composer`}
-                                    aria-label={`Edit suggested reply in composer`}
-                                >
-                                    <Pencil size={11} />
-                                </button>
-                            </div>
-                        ))}
-                    </div>
-                    <button
-                        type="button"
-                        className="smart-replies-dismiss-btn"
-                        onClick={() => setDismissedReplyMsgId(latestIncomingMessage?._id || true)}
-                        title="Dismiss suggestions"
-                        aria-label="Dismiss suggested replies"
-                    >
-                        <X size={13} />
-                    </button>
-                </div>
-            )}
-
             {draftOriginal && (
                 <div className="composer-translate-bar" role="region" aria-label="Draft translation language">
                     <span className="composer-translate-label">
@@ -818,23 +672,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                             <RotateCcw size={19} />
                         </button>
                     )}
-                    {selectedUser?.isGroup && (
-                        <button
-                            type="button"
-                            className="composer-btn poll-trigger-btn"
-                            onClick={() => {
-                                setPollQuestion('');
-                                setPollOptions(['', '']);
-                                setPollError('');
-                                setIsPollModalOpen(true);
-                            }}
-                            disabled={sending}
-                            title="Create a poll in this group"
-                            aria-label="Create a poll in this group"
-                        >
-                            <BarChart2 size={20} />
-                        </button>
-                    )}
                 </div>
 
                 <label htmlFor="chat-message-input" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
@@ -875,127 +712,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                     </button>
                 )}
             </form>
-
-            {/* Create Poll Modal */}
-            {isPollModalOpen && createPortal(
-                <div className="camera-modal-backdrop" onClick={() => !pollSubmitting && setIsPollModalOpen(false)}>
-                    <div className="schedule-modal-card poll-modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="poll-modal-title">
-                        <div className="schedule-modal-header">
-                            <div className="schedule-modal-title" id="poll-modal-title">
-                                <BarChart2 size={20} className="schedule-title-icon" />
-                                <span>Create a Poll</span>
-                            </div>
-                            <button
-                                type="button"
-                                className="icon-btn"
-                                onClick={() => setIsPollModalOpen(false)}
-                                disabled={pollSubmitting}
-                                title="Close"
-                                aria-label="Close poll modal"
-                            >
-                                <X size={18} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleCreatePollSubmit}>
-                            <div className="schedule-modal-body">
-                                <div className="poll-field-group">
-                                    <label htmlFor="poll-question-input" className="schedule-section-label">
-                                        Question:
-                                    </label>
-                                    <input
-                                        id="poll-question-input"
-                                        type="text"
-                                        className="schedule-datetime-input poll-input"
-                                        placeholder="Ask a question..."
-                                        value={pollQuestion}
-                                        onChange={(e) => {
-                                            setPollQuestion(e.target.value);
-                                            setPollError('');
-                                        }}
-                                        maxLength={200}
-                                        autoFocus
-                                    />
-                                </div>
-
-                                <div className="poll-field-group">
-                                    <span className="schedule-section-label">Options:</span>
-                                    <div className="poll-options-list">
-                                        {pollOptions.map((opt, idx) => (
-                                            <div key={idx} className="poll-option-row">
-                                                <input
-                                                    type="text"
-                                                    className="schedule-datetime-input poll-input"
-                                                    placeholder={`Option ${idx + 1}`}
-                                                    value={opt}
-                                                    onChange={(e) => handlePollOptionChange(idx, e.target.value)}
-                                                    maxLength={100}
-                                                />
-                                                {pollOptions.length > 2 && (
-                                                    <button
-                                                        type="button"
-                                                        className="poll-option-remove"
-                                                        onClick={() => handleRemovePollOption(idx)}
-                                                        title="Remove option"
-                                                        aria-label="Remove option"
-                                                    >
-                                                        <X size={16} />
-                                                    </button>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </div>
-
-                                    {pollOptions.length < 10 && (
-                                        <button
-                                            type="button"
-                                            className="poll-add-option-btn"
-                                            onClick={handleAddPollOption}
-                                        >
-                                            <Plus size={15} />
-                                            <span>Add an option</span>
-                                        </button>
-                                    )}
-                                </div>
-
-                                <div className="poll-settings-row">
-                                    <label className="poll-checkbox-label">
-                                        <input
-                                            type="checkbox"
-                                            checked={pollAllowMultiple}
-                                            onChange={(e) => setPollAllowMultiple(e.target.checked)}
-                                        />
-                                        <span>Allow multiple answers</span>
-                                    </label>
-                                </div>
-
-                                {pollError && (
-                                    <div className="schedule-error-banner">{pollError}</div>
-                                )}
-                            </div>
-
-                            <div className="schedule-modal-footer">
-                                <button
-                                    type="button"
-                                    className="btn btn-secondary"
-                                    onClick={() => setIsPollModalOpen(false)}
-                                    disabled={pollSubmitting}
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="submit"
-                                    className="btn btn-primary schedule-confirm-btn"
-                                    disabled={pollSubmitting || !pollQuestion.trim()}
-                                >
-                                    {pollSubmitting ? 'Creating...' : 'Create Poll'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>,
-                document.body
-            )}
         </div>
     );
 };

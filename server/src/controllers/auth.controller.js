@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Message } from '../models/Message.js';
 import { Conversation } from '../models/Conversation.js';
+import { Story } from '../models/Story.js';
 import { User } from '../models/User.js';
 import { sendPasswordResetOtpEmail } from '../services/email.service.js';
 import { io } from '../socket/socket.js';
@@ -11,6 +12,23 @@ const getJwtSecret = () =>
 
 const createToken = (userId) =>
   jwt.sign({ id: userId }, getJwtSecret(), { expiresIn: '7d' });
+
+const normalizePhoneInput = (rawPhone) => {
+  if (typeof rawPhone !== 'string' || !rawPhone.trim()) return null;
+  let cleaned = rawPhone.trim().replace(/[\s\-().]/g, '');
+  if (cleaned.startsWith('00')) {
+    cleaned = `+${cleaned.slice(2)}`;
+  }
+  const hasPlus = cleaned.startsWith('+');
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) {
+    return { error: 'Phone number must contain between 7 and 15 digits.' };
+  }
+  return {
+    phone: hasPlus ? `+${digits}` : digits,
+    phoneNormalized: digits,
+  };
+};
 
 const publicUser = (user) => {
   const userData = user.toObject();
@@ -23,7 +41,7 @@ const publicUser = (user) => {
 
 export const signup = async (req, res) => {
   try {
-    const { fullName, username, email, password, avatar, bio } = req.body;
+    const { fullName, username, email, phone, password, avatar, bio } = req.body;
     if (!fullName?.trim() || !username?.trim() || !email?.trim() || !password) {
       return res.status(400).json({ success: false, message: 'Please provide all required fields.' });
     }
@@ -31,6 +49,13 @@ export const signup = async (req, res) => {
     const trimmedFullName = fullName.trim();
     const normalizedUsername = username.trim().toLowerCase();
     const normalizedEmail = email.trim().toLowerCase();
+    let parsedPhone = null;
+    if (phone && String(phone).trim()) {
+      parsedPhone = normalizePhoneInput(String(phone));
+      if (parsedPhone?.error) {
+        return res.status(400).json({ success: false, message: parsedPhone.error });
+      }
+    }
 
     // 1. Name validation: all are letters
     const nameRegex = /^[a-zA-Z]+(?:\s+[a-zA-Z]+)*$/;
@@ -64,22 +89,34 @@ export const signup = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long.' });
     }
 
-    const existingUser = await User.findOne({
-      $or: [{ username: normalizedUsername }, { email: normalizedEmail }],
-    });
+    const duplicateChecks = [{ username: normalizedUsername }, { email: normalizedEmail }];
+    if (parsedPhone) {
+      duplicateChecks.push({ phone: parsedPhone.phone }, { phoneNormalized: parsedPhone.phoneNormalized });
+    }
+
+    const existingUser = await User.findOne({ $or: duplicateChecks });
     if (existingUser) {
+      if (parsedPhone && (existingUser.phone === parsedPhone.phone || existingUser.phoneNormalized === parsedPhone.phoneNormalized)) {
+        return res.status(409).json({ success: false, message: 'This phone number is already registered.' });
+      }
       return res.status(409).json({ success: false, message: 'Username or email is already in use.' });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const user = await User.create({
+    const userPayload = {
       fullName: trimmedFullName,
       username: normalizedUsername,
       email: normalizedEmail,
       password: hashedPassword,
       avatar,
       bio,
-    });
+    };
+    if (parsedPhone) {
+      userPayload.phone = parsedPhone.phone;
+      userPayload.phoneNormalized = parsedPhone.phoneNormalized;
+    }
+
+    const user = await User.create(userPayload);
 
     const userObj = publicUser(user);
 
@@ -97,7 +134,7 @@ export const signup = async (req, res) => {
     });
   } catch (error) {
     if (error.code === 11000) {
-      return res.status(409).json({ success: false, message: 'Username or email is already in use.' });
+      return res.status(409).json({ success: false, message: 'Username, email, or phone number is already in use.' });
     }
     if (error.name === 'ValidationError') {
       return res.status(400).json({ success: false, message: error.message });
@@ -111,15 +148,31 @@ export const login = async (req, res) => {
   try {
     const { identifier, password } = req.body;
     if (!identifier?.trim() || !password) {
-      return res.status(400).json({ success: false, message: 'Username/email and password are required.' });
+      return res.status(400).json({ success: false, message: 'Email, username, or phone number and password are required.' });
     }
 
-    const normalizedIdentifier = identifier.trim().toLowerCase();
-    const user = await User.findOne({
-      $or: [{ email: normalizedIdentifier }, { username: normalizedIdentifier }],
-    });
+    const rawIdentifier = identifier.trim();
+    const normalizedIdentifier = rawIdentifier.toLowerCase();
+    const lookupCriteria = [
+      { email: normalizedIdentifier },
+      { username: normalizedIdentifier },
+    ];
+
+    const parsedPhone = normalizePhoneInput(rawIdentifier);
+    if (parsedPhone && !parsedPhone.error) {
+      lookupCriteria.push(
+        { phone: parsedPhone.phone },
+        { phoneNormalized: parsedPhone.phoneNormalized }
+      );
+      if (parsedPhone.phoneNormalized.length >= 10) {
+        const tail10 = parsedPhone.phoneNormalized.slice(-10);
+        lookupCriteria.push({ phoneNormalized: new RegExp(`${tail10}$`) });
+      }
+    }
+
+    const user = await User.findOne({ $or: lookupCriteria });
     if (!user || !(await bcrypt.compare(password, user.password))) {
-      return res.status(401).json({ success: false, message: 'Invalid username/email or password.' });
+      return res.status(401).json({ success: false, message: 'Invalid credentials or password.' });
     }
 
     return res.status(200).json({
@@ -140,8 +193,29 @@ export const getMe = (req, res) => {
 export const updateProfile = async (req, res) => {
   try {
     const updates = {};
+    let unsetPhone = false;
     for (const field of ['fullName', 'bio', 'avatar', 'displayPreference']) {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
+    }
+    if (req.body.phone !== undefined) {
+      const rawPhone = String(req.body.phone || '').trim();
+      if (!rawPhone) {
+        unsetPhone = true;
+      } else {
+        const parsedPhone = normalizePhoneInput(rawPhone);
+        if (parsedPhone?.error) {
+          return res.status(400).json({ success: false, message: parsedPhone.error });
+        }
+        const existingPhoneOwner = await User.findOne({
+          _id: { $ne: req.user._id },
+          $or: [{ phone: parsedPhone.phone }, { phoneNormalized: parsedPhone.phoneNormalized }],
+        });
+        if (existingPhoneOwner) {
+          return res.status(409).json({ success: false, message: 'This phone number is already registered to another account.' });
+        }
+        updates.phone = parsedPhone.phone;
+        updates.phoneNormalized = parsedPhone.phoneNormalized;
+      }
     }
     if (updates.displayPreference !== undefined) {
       const normalizedPref = String(updates.displayPreference).trim().toLowerCase();
@@ -164,7 +238,11 @@ export const updateProfile = async (req, res) => {
       }
     }
 
-    const user = await User.findByIdAndUpdate(req.user._id, updates, {
+    const updateQuery = unsetPhone
+      ? { ...(Object.keys(updates).length ? { $set: updates } : {}), $unset: { phone: 1, phoneNormalized: 1 } }
+      : updates;
+
+    const user = await User.findByIdAndUpdate(req.user._id, updateQuery, {
       new: true,
       runValidators: true,
     }).select('-password -resetPasswordOtp -resetPasswordOtpExpires');
@@ -303,6 +381,8 @@ export const deleteAccount = async (req, res) => {
 
     await Message.deleteMany({ $or: [{ senderId: userId }, { receiverId: userId }] });
     await Message.updateMany({ favoritedBy: userId }, { $pull: { favoritedBy: userId } });
+    await Story.deleteMany({ userId });
+    await Story.updateMany({ 'viewers.userId': userId }, { $pull: { viewers: { userId } } });
     await Conversation.deleteMany({ participants: userId });
     await User.updateMany({ blockedUsers: userId }, { $pull: { blockedUsers: userId } });
     await user.deleteOne();

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { MessageSquare, User, AtSign, Mail, Lock, Eye, EyeOff, ArrowRight, AlertCircle, RefreshCw } from 'lucide-react';
+import { MessageSquare, User, AtSign, Mail, Phone, Lock, Eye, EyeOff, ArrowRight, AlertCircle, RefreshCw } from 'lucide-react';
+import { isValidPhone, normalizePhone } from '../services/contacts.service';
 
 const PRESET_AVATARS = [
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
@@ -16,6 +17,7 @@ export const SignupPage = ({ onSwitchToLogin }) => {
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [selectedAvatar, setSelectedAvatar] = useState(PRESET_AVATARS[0]);
   const [bio, setBio] = useState('Hey there! I am using Conversa.');
@@ -35,8 +37,9 @@ export const SignupPage = ({ onSwitchToLogin }) => {
     const trimmedFullName = fullName.trim();
     const trimmedUsername = username.trim().toLowerCase();
     const trimmedEmail = email.trim().toLowerCase();
+    const trimmedPhone = phone.trim();
 
-    if (!trimmedFullName || !trimmedUsername || !trimmedEmail || !password) {
+    if (!trimmedFullName || !trimmedUsername || !trimmedEmail || !trimmedPhone || !password) {
       setError('Please fill in all mandatory fields.');
       return;
     }
@@ -67,6 +70,12 @@ export const SignupPage = ({ onSwitchToLogin }) => {
       return;
     }
 
+    // 4. Phone number validation (7-15 digits)
+    if (!isValidPhone(trimmedPhone)) {
+      setError('Please enter a valid phone number (7 to 15 digits, e.g. +977 9812345678).');
+      return;
+    }
+
     if (password.length < 6) {
       setError('Password must be at least 6 characters long.');
       return;
@@ -78,6 +87,7 @@ export const SignupPage = ({ onSwitchToLogin }) => {
         fullName: trimmedFullName,
         username: trimmedUsername,
         email: trimmedEmail,
+        phone: normalizePhone(trimmedPhone),
         password,
         avatar: selectedAvatar,
         bio,
@@ -91,151 +101,155 @@ export const SignupPage = ({ onSwitchToLogin }) => {
 
   return (
     <div className="auth-page-wrapper">
-      <div className="auth-card" style={{ maxWidth: '480px' }}>
-        <div className="auth-brand">
-          <div className="brand-icon-box">
-            <MessageSquare size={24} />
+      <div className="auth-card auth-card-signup">
+        <div className="signup-top-row">
+          <div className="auth-brand signup-brand">
+            <div className="brand-icon-box">
+              <MessageSquare size={20} />
+            </div>
+            <div>
+              <h1 className="signup-brand-name">Conversa</h1>
+              <p className="signup-brand-sub">Create your account</p>
+            </div>
           </div>
-          <div>
-            <h1 style={{ fontSize: '1.4rem', fontWeight: 800, letterSpacing: '-0.03em' }}>
-              Conversa
-            </h1>
-            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Join the application</p>
+
+          {/* Compact Inline Avatar Picker */}
+          <div className="signup-avatar-inline">
+            <div className="avatar-wrapper signup-avatar-thumb">
+              <img src={selectedAvatar} alt="Selected profile" className="avatar-img" />
+            </div>
+            <button
+              type="button"
+              className="signup-avatar-icon-btn"
+              onClick={handleRandomizeAvatar}
+              title="Change avatar"
+              aria-label="Change avatar"
+            >
+              <RefreshCw size={15} />
+            </button>
           </div>
         </div>
 
-        <h2 className="auth-title">Create an Account</h2>
-        <p className="auth-subtitle">Register to discover users and start messaging</p>
-
         {error && (
           <div className="alert-box alert-error">
-            <AlertCircle size={18} />
+            <AlertCircle size={17} />
             <span>{error}</span>
           </div>
         )}
 
         <form onSubmit={handleSubmit}>
-          {/* Avatar Selection Picker */}
-          <div className="form-group" style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-            <label className="form-label" style={{ textAlign: 'center' }}>
-              Choose Your Profile Avatar
-            </label>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
-              <div className="avatar-wrapper" style={{ width: 64, height: 64 }}>
-                <img src={selectedAvatar} alt="Selected profile" className="avatar-img" />
-              </div>
-              <button
-                type="button"
-                className="demo-pill"
-                onClick={handleRandomizeAvatar}
-                title="Generate playful custom avatar"
-              >
-                <RefreshCw size={14} />
-                <span>Randomize</span>
-              </button>
-            </div>
-
-            </div>
-          <div className="form-group">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="signup-form-grid">
+            <div className="form-group">
               <label className="form-label" htmlFor="signup-fullname">
                 Full Name
               </label>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Letters only</span>
+              <div className="input-container">
+                <User className="input-icon" size={16} />
+                <input
+                  id="signup-fullname"
+                  type="text"
+                  className="text-input"
+                  placeholder="e.g. imran rain"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  required
+                />
+              </div>
             </div>
-            <div className="input-container">
-              <User className="input-icon" size={18} />
-              <input
-                id="signup-fullname"
-                type="text"
-                className="text-input"
-                placeholder="e.g. imran rain"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                required
-              />
-            </div>
-          </div>
 
-          <div className="form-group">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="form-group">
               <label className="form-label" htmlFor="signup-username">
                 Username
               </label>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Letters only, no spaces</span>
+              <div className="input-container">
+                <AtSign className="input-icon" size={16} />
+                <input
+                  id="signup-username"
+                  type="text"
+                  className="text-input"
+                  placeholder="e.g. imranr"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))}
+                  autoComplete="username"
+                  required
+                />
+              </div>
             </div>
-            <div className="input-container">
-              <AtSign className="input-icon" size={18} />
-              <input
-                id="signup-username"
-                type="text"
-                className="text-input"
-                placeholder="e.g. imranr"
-                value={username}
-                onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))}
-                autoComplete="username"
-                required
-              />
-            </div>
-          </div>
 
-          <div className="form-group">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="form-group">
               <label className="form-label" htmlFor="signup-email">
                 Email Address
               </label>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Must start with a letter</span>
+              <div className="input-container">
+                <Mail className="input-icon" size={16} />
+                <input
+                  id="signup-email"
+                  type="email"
+                  className="text-input"
+                  placeholder="e.g. imran@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  required
+                />
+              </div>
             </div>
-            <div className="input-container">
-              <Mail className="input-icon" size={18} />
-              <input
-                id="signup-email"
-                type="email"
-                className="text-input"
-                placeholder="e.g. imran@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                autoComplete="email"
-                required
-              />
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="signup-phone">
+                Phone Number
+              </label>
+              <div className="input-container">
+                <Phone className="input-icon" size={16} />
+                <input
+                  id="signup-phone"
+                  type="tel"
+                  className="text-input"
+                  placeholder="e.g. +977 9812345678"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  autoComplete="tel"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="form-group signup-field-full">
+              <label className="form-label" htmlFor="signup-password">
+                Password (min. 6 characters)
+              </label>
+              <div className="input-container">
+                <Lock className="input-icon" size={16} />
+                <input
+                  id="signup-password"
+                  type={showPassword ? 'text' : 'password'}
+                  className="text-input"
+                  placeholder="Create a secure password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="new-password"
+                  minLength={6}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  onClick={() => setShowPassword(!showPassword)}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="form-group">
-            <label className="form-label" htmlFor="signup-password">
-              Password (min. 6 characters)
-            </label>
-            <div className="input-container">
-              <Lock className="input-icon" size={18} />
-              <input
-                id="signup-password"
-                type={showPassword ? 'text' : 'password'}
-                className="text-input"
-                placeholder="Create a secure password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="new-password"
-                minLength={6}
-                required
-              />
-              <button
-                type="button"
-                className="password-toggle-btn"
-                onClick={() => setShowPassword(!showPassword)}
-                title={showPassword ? 'Hide password' : 'Show password'}
-              >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-          </div>
-
-          <button type="submit" className="btn-primary" disabled={loading} style={{ marginTop: '1.25rem' }}>
+          <button type="submit" className="btn-primary signup-submit-btn" disabled={loading}>
             {loading ? (
               <span>Creating your profile...</span>
             ) : (
               <>
                 <span>Complete Registration</span>
-                <ArrowRight size={18} />
+                <ArrowRight size={17} />
               </>
             )}
           </button>

@@ -5,9 +5,15 @@ import { useSocket } from '../context/SocketContext';
 import { api } from '../services/api';
 import { useEncryption } from '../context/EncryptionContext';
 import { ConversationItem } from './ConversationItem';
-import { SearchX, Star } from 'lucide-react';
+import { SearchX, Star, UserPlus } from 'lucide-react';
 
-export const ConversationList = ({ searchQuery, onSelectUser }) => {
+export const ConversationList = ({
+    searchQuery,
+    activeView = 'people',
+    onChangeView,
+    onSelectUser,
+    onOpenAddContact,
+}) => {
     const {
         users,
         selectedUser,
@@ -16,7 +22,6 @@ export const ConversationList = ({ searchQuery, onSelectUser }) => {
     const { user } = useAuth();
     const { socket } = useSocket();
     const { decryptMessage } = useEncryption();
-    const [activeView, setActiveView] = useState('people');
     const [favoriteMessages, setFavoriteMessages] = useState([]);
     const [loadingFavorites, setLoadingFavorites] = useState(false);
 
@@ -54,10 +59,13 @@ export const ConversationList = ({ searchQuery, onSelectUser }) => {
         if (!u) return false;
         if (!searchQuery) return true;
         const q = searchQuery.toLowerCase().trim();
+        const qDigits = q.replace(/\D/g, '');
         return (
             (u.fullName || '').toLowerCase().includes(q) ||
             (u.username || '').toLowerCase().includes(q) ||
-            (u.email || '').toLowerCase().includes(q)
+            (u.email || '').toLowerCase().includes(q) ||
+            (u.phone || '').toLowerCase().includes(q) ||
+            (qDigits.length >= 3 && (u.phoneNormalized || (u.phone || '').replace(/\D/g, '')).includes(qDigits))
         );
     });
 
@@ -73,14 +81,16 @@ export const ConversationList = ({ searchQuery, onSelectUser }) => {
 
     return (
         <div className="conversation-list-panel">
-            <div className="conversation-list-tabs" role="tablist" aria-label="Conversation list view">
-                <button type="button" role="tab" aria-selected={activeView === 'people'} className={activeView === 'people' ? 'active' : ''} onClick={() => setActiveView('people')}>
-                    People
-                </button>
-                <button type="button" role="tab" aria-selected={activeView === 'starred'} className={activeView === 'starred' ? 'active' : ''} onClick={() => setActiveView('starred')}>
-                    <Star size={14} /> Starred
-                </button>
-            </div>
+            {activeView === 'starred' && (
+                <div className="starred-view-banner">
+                    <span><Star size={14} fill="currentColor" /> Starred messages</span>
+                    {onChangeView && (
+                        <button type="button" className="starred-back-btn" onClick={() => onChangeView('people')}>
+                            Back to People
+                        </button>
+                    )}
+                </div>
+            )}
 
             {activeView === 'people' ? (
                 loadingUsers && users.length === 0 ? (
@@ -92,6 +102,17 @@ export const ConversationList = ({ searchQuery, onSelectUser }) => {
                     <div className="empty-list-box">
                         <SearchX size={32} style={{ color: 'var(--text-muted)' }} />
                         <p>{searchQuery ? `No members matching "${searchQuery}"` : 'No registered users found yet.'}</p>
+                        {onOpenAddContact && (
+                            <button
+                                type="button"
+                                className="contact-invite-pill"
+                                style={{ marginTop: '0.5rem' }}
+                                onClick={() => onOpenAddContact(searchQuery || '')}
+                            >
+                                <UserPlus size={14} />
+                                <span>{searchQuery ? `Add / Invite "${searchQuery}"` : 'Add or Invite Contact'}</span>
+                            </button>
+                        )}
                     </div>
                 ) : (
                     <div className="conversations-scroll">

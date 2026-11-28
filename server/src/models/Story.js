@@ -1,0 +1,118 @@
+import mongoose from 'mongoose';
+
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+const storyViewerSchema = new mongoose.Schema(
+  {
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    viewedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: false }
+);
+
+const storySchema = new mongoose.Schema(
+  {
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
+    mediaType: {
+      type: String,
+      enum: ['image', 'video'],
+      required: true,
+    },
+    mediaUrl: {
+      type: String,
+      required: true,
+    },
+    caption: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: '',
+    },
+    textOverlay: {
+      text: {
+        type: String,
+        trim: true,
+        maxlength: 140,
+        default: '',
+      },
+      color: {
+        type: String,
+        default: '#ffffff',
+      },
+      bgStyle: {
+        type: String,
+        enum: ['none', 'glass', 'solid'],
+        default: 'glass',
+      },
+      position: {
+        type: String,
+        enum: ['top', 'center', 'bottom'],
+        default: 'center',
+      },
+    },
+    music: {
+      type: {
+        type: String,
+        enum: ['preset', 'custom', ''],
+        default: '',
+      },
+      presetId: {
+        type: String,
+        default: '',
+      },
+      title: {
+        type: String,
+        trim: true,
+        maxlength: 80,
+        default: '',
+      },
+      artist: {
+        type: String,
+        trim: true,
+        maxlength: 80,
+        default: '',
+      },
+      audioUrl: {
+        type: String,
+        default: '',
+      },
+    },
+    durationSeconds: {
+      type: Number,
+      required: true,
+      min: 1,
+      max: 20,
+      default: 5,
+    },
+    viewers: {
+      type: [storyViewerSchema],
+      default: [],
+    },
+    expiresAt: {
+      type: Date,
+      required: true,
+      default: () => new Date(Date.now() + STORY_TTL_MS),
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+// Automatically expire stories 24 hours after creation
+storySchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+storySchema.index({ userId: 1, createdAt: 1 });
+
+export const Story = mongoose.model('Story', storySchema);

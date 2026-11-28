@@ -120,10 +120,10 @@ export const ChatProvider = ({ children }) => {
   );
 
   // Fetch registered users with conversation snippet
-  const loadUsers = useCallback(async (search = '') => {
+  const loadUsers = useCallback(async (search = '', { silent = false } = {}) => {
     if (!user) return;
     try {
-      setLoadingUsers(true);
+      if (!silent) setLoadingUsers(true);
       const res = await api.getUsers(search);
       if (res.success) {
         setUsers(sortConversations(res.users));
@@ -131,20 +131,38 @@ export const ChatProvider = ({ children }) => {
     } catch (err) {
       console.error('Failed to load registered users:', err);
     } finally {
-      setLoadingUsers(false);
+      if (!silent) setLoadingUsers(false);
     }
   }, [user]);
 
-  // Initial fetch of registered users
+  // Initial fetch & automatic background refresh of registered users
   useEffect(() => {
-    if (user?._id) {
-      loadUsers();
-    } else if (!user) {
-      setUsers([]);
-      setSelectedUser(null);
-      setMessages([]);
-      setScheduledMessages([]);
+    if (!user?._id) {
+      if (!user) {
+        setUsers([]);
+        setSelectedUser(null);
+        setMessages([]);
+        setScheduledMessages([]);
+      }
+      return undefined;
     }
+
+    loadUsers();
+
+    const silentRefresh = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadUsers('', { silent: true });
+    };
+
+    const intervalId = setInterval(silentRefresh, 30000);
+    window.addEventListener('focus', silentRefresh);
+    document.addEventListener('visibilitychange', silentRefresh);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', silentRefresh);
+      document.removeEventListener('visibilitychange', silentRefresh);
+    };
   }, [user?._id, loadUsers]);
 
   const loadScheduledMessages = useCallback(async (targetId) => {
@@ -301,16 +319,22 @@ export const ChatProvider = ({ children }) => {
       const hydratedMsg = hydrateSinglePollMessage(decryptedMsg);
       const [newMsg] = await applyPreferenceToMessages([hydratedMsg]);
       // If message is from currently open chat partner, or sent by me to currently open partner
-      if (selectedUser && selectedUser._id === newMsg.senderId) {
+      const msgSenderId = String(newMsg.senderId?._id || newMsg.senderId || '');
+      const msgReceiverId = String(newMsg.receiverId?._id || newMsg.receiverId || '');
+      const msgConversationId = String(newMsg.conversationId?._id || newMsg.conversationId || '');
+      const selectedId = String(selectedUser?._id || '');
+      const myId = String(user?._id || '');
+
+      if (selectedUser && !selectedUser.isGroup && selectedId === msgSenderId) {
         setMessages((prev) => appendMessageUnique(prev, newMsg));
         // Notify sender that message is read
         socket.emit('markAsRead', {
-          senderId: newMsg.senderId,
-          receiverId: user._id,
+          senderId: msgSenderId,
+          receiverId: myId,
         });
-      } else if (selectedUser && selectedUser._id === newMsg.receiverId && newMsg.senderId === user._id) {
+      } else if (selectedUser && !selectedUser.isGroup && selectedId === msgReceiverId && msgSenderId === myId) {
         setMessages((prev) => appendMessageUnique(prev, newMsg));
-      } else if (selectedUser?.isGroup && selectedUser._id === newMsg.conversationId) {
+      } else if (selectedUser?.isGroup && selectedId === msgConversationId) {
         setMessages((prev) => appendMessageUnique(prev, newMsg));
       }
 
@@ -504,12 +528,16 @@ export const ChatProvider = ({ children }) => {
     };
 
     const handleScheduledMessageExecuted = ({ scheduledMessageId }) => {
-      setScheduledMessages((prev) => prev.filter((m) => m._id !== scheduledMessageId));
+      removeLocalScheduledMessage(user?._id, scheduledMessageId);
+      setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(scheduledMessageId)));
     };
 
     const handlePollUpdated = ({ messageId, poll }) => {
+      if (messageId && poll) {
+        saveLocalPollOverride(messageId, poll);
+      }
       setMessages((prevMessages) =>
-        prevMessages.map((m) => (m._id === messageId ? { ...m, poll } : m))
+        prevMessages.map((m) => (String(m._id) === String(messageId) ? { ...m, poll } : m))
       );
     };
 
@@ -704,14 +732,18 @@ export const ChatProvider = ({ children }) => {
       const dueItems = claimDueLocalScheduledMessages(user._id, Date.now());
       if (!dueItems.length) return;
 
-      const dueIds = new Set(dueItems.map((d) => String(d._id)));
-      setScheduledMessages((prev) => prev.filter((m) => !dueIds.has(String(m._id))));
-
       for (const item of dueItems) {
         try {
-          await dispatchLocalScheduledItem(item);
+          const sent = await dispatchLocalScheduledItem(item);
+          if (sent) {
+            removeLocalScheduledMessage(user._id, item._id);
+            setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(item._id)));
+          } else {
+            failLocalScheduledMessage(user._id, item._id);
+          }
         } catch (err) {
           console.error('Failed to dispatch due scheduled message:', err);
+          failLocalScheduledMessage(user._id, item._id);
         }
       }
     };
@@ -791,16 +823,17 @@ export const ChatProvider = ({ children }) => {
   const sendScheduledMessageNow = async (id) => {
     const targetItem =
       scheduledMessages.find((m) => String(m._id) === String(id)) ||
-      removeLocalScheduledMessage(user?._id, id);
+      getAllLocalScheduledMessages(user?._id).find((m) => String(m._id) === String(id));
 
-    removeLocalScheduledMessage(user?._id, id);
-    setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(id)));
-
-    if (String(id).startsWith('local_sched_')) {
+    if (String(id).startsWith('local_sched_') || targetItem?.isLocalFallback) {
       if (targetItem) {
         const sentMessage = await dispatchLocalScheduledItem(targetItem);
+        removeLocalScheduledMessage(user?._id, id);
+        setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(id)));
         return { success: true, sentMessage };
       }
+      removeLocalScheduledMessage(user?._id, id);
+      setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(id)));
       return { success: true };
     }
 
@@ -811,10 +844,14 @@ export const ChatProvider = ({ children }) => {
         const [newMsg] = await applyPreferenceToMessages([decryptedMsg]);
         setMessages((prev) => appendMessageUnique(prev, newMsg));
       }
+      removeLocalScheduledMessage(user?._id, id);
+      setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(id)));
       return res;
     } catch (err) {
       if (targetItem) {
         const sentMessage = await dispatchLocalScheduledItem(targetItem);
+        removeLocalScheduledMessage(user?._id, id);
+        setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(id)));
         return { success: true, sentMessage };
       }
       console.error('Failed to send scheduled message now:', err);
@@ -914,7 +951,7 @@ export const ChatProvider = ({ children }) => {
         return pollMsg;
       }
     }
-    return null;
+    throw new Error('Could not create poll. Please check your connection and try again.');
   };
 
   const votePoll = async (messageId, optionId) => {

@@ -3,10 +3,38 @@ import { useAuth } from './AuthContext';
 import { useChat } from './ChatContext';
 import { useSocket } from './SocketContext';
 import { useEncryption } from './EncryptionContext';
+import {
+  unlockCallAudio,
+  requestCallNotificationPermission,
+  startIncomingCallAlert,
+  startOutgoingRingback,
+  stopCallAlerts,
+} from '../services/callAudio.service';
 
 const CallContext = createContext(null);
 
 const createCallId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const getCallMediaStream = async (callType) => {
+  if (callType !== 'video') {
+    return navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+  } catch (err) {
+    if (
+      err?.name === 'OverconstrainedError' ||
+      err?.name === 'ConstraintNotSatisfiedError' ||
+      err?.name === 'NotReadableError'
+    ) {
+      return navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+    }
+    throw err;
+  }
+};
 
 const supportsCallEncryption = () => (
   typeof TransformStream === 'function' &&
@@ -72,6 +100,7 @@ export const CallProvider = ({ children }) => {
   const ringTimeoutRef = useRef(null);
 
   const clearCall = useCallback((notify = false, eventName = 'call:end') => {
+    stopCallAlerts();
     const activeCall = callRef.current;
     if (notify && activeCall && socket) {
       if (activeCall.isGroup && activeCall.direction === 'outgoing' && activeCall.onlineRecipients) {
@@ -190,10 +219,7 @@ export const CallProvider = ({ children }) => {
           throw new Error('This browser does not support end-to-end encrypted calls. Use a current Chrome, Edge, or Firefox release.');
         }
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: callType === 'video' ? { facingMode: 'user' } : false,
-        });
+        const stream = await getCallMediaStream(callType);
 
         const nextCall = {
           callId: createCallId(),
@@ -267,10 +293,7 @@ export const CallProvider = ({ children }) => {
         throw new Error('This browser does not support end-to-end encrypted calls. Use a current Chrome, Edge, or Firefox release.');
       }
       const { mediaKey, wrappedMediaKey } = await createCallKey(target.encryptionPublicKey);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: callType === 'video' ? { facingMode: 'user' } : false,
-      });
+      const stream = await getCallMediaStream(callType);
       const nextCall = {
         callId: createCallId(),
         peerId: target._id,
@@ -309,16 +332,14 @@ export const CallProvider = ({ children }) => {
   const acceptCall = useCallback(async () => {
     const incomingCall = callRef.current;
     if (!incomingCall || incomingCall.direction !== 'incoming') return;
+    stopCallAlerts();
     setCallError('');
     try {
       if (!supportsCallEncryption()) {
         throw new Error('This browser does not support end-to-end encrypted calls. Use a current Chrome, Edge, or Firefox release.');
       }
       const mediaKey = await unwrapCallKey(incomingCall.wrappedMediaKey);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: incomingCall.callType === 'video' ? { facingMode: 'user' } : false,
-      });
+      const stream = await getCallMediaStream(incomingCall.callType);
       localStreamRef.current = stream;
       setLocalStream(stream);
       const peer = makePeerConnection(incomingCall, stream, mediaKey);
@@ -491,6 +512,37 @@ export const CallProvider = ({ children }) => {
       socket.off('call:busy', handleBusy);
     };
   }, [socket, users, clearCall, recordMissedCall]);
+
+  // Unlock Web Audio and request notification permission while user is signed in & online
+  useEffect(() => {
+    if (!user?._id) return;
+    unlockCallAudio();
+    requestCallNotificationPermission();
+  }, [user?._id]);
+
+  // Drive ringtone, outgoing ringback, and incoming call pop-up from live call state
+  useEffect(() => {
+    if (!call) {
+      stopCallAlerts();
+      return undefined;
+    }
+
+    if (call.direction === 'incoming' && call.status === 'incoming') {
+      startIncomingCallAlert({
+        callerName: call.displayName,
+        callType: call.callType,
+        isGroup: Boolean(call.isGroup),
+      });
+    } else if (call.direction === 'outgoing' && call.status === 'ringing') {
+      startOutgoingRingback();
+    } else {
+      stopCallAlerts();
+    }
+
+    return () => {
+      stopCallAlerts();
+    };
+  }, [call?.callId, call?.direction, call?.status, call?.displayName, call?.callType, call?.isGroup]);
 
   useEffect(() => () => clearCall(false), [clearCall, user?._id]);
 
