@@ -1,9 +1,9 @@
 import React from 'react';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
-import { Check, CheckCheck, Star, Pin, PinOff, Trash2, UsersRound } from 'lucide-react';
+import { Check, CheckCheck, Star, UsersRound } from 'lucide-react';
 
-export const ConversationItem = ({ targetUser, isSelected, onClick, onPinToggle, onRemove }) => {
+export const ConversationItem = ({ targetUser, isSelected, onClick }) => {
   const { onlineUsers } = useSocket();
   const { user: currentUser } = useAuth();
 
@@ -68,7 +68,7 @@ export const ConversationItem = ({ targetUser, isSelected, onClick, onPinToggle,
                     </span>
                   )}
                   {isSentByMe ? 'You: ' : ''}
-                  {lastMsg.messageType === 'image' ? 'Photo' : lastMsg.messageType === 'document' ? 'Document' : lastMsg.messageType === 'audio' ? 'Voice message' : lastMsg.messageType === 'call' ? `Missed ${lastMsg.callType} call` : lastMsg.messageType === 'deleted' ? 'Message deleted' : lastMsg.content}
+                  {lastMsg.messageType === 'poll' ? `📊 Poll: ${lastMsg.content}` : lastMsg.messageType === 'image' ? 'Photo' : lastMsg.messageType === 'document' ? 'Document' : lastMsg.messageType === 'audio' ? 'Voice message' : lastMsg.messageType === 'call' ? `Missed ${lastMsg.callType} call` : lastMsg.messageType === 'deleted' ? 'Message deleted' : lastMsg.content}
                   {isFavorite && <Star size={13} className="conversation-favorite-mark" fill="currentColor" title="Favorite message" />}
                 </>
               ) : (
@@ -86,27 +86,6 @@ export const ConversationItem = ({ targetUser, isSelected, onClick, onPinToggle,
           </div>
         </div>
       </button>
-
-      <div className="conversation-item-actions">
-        <button
-          type="button"
-          className={targetUser.isPinned ? 'pinned' : ''}
-          onClick={onPinToggle}
-          title={targetUser.isPinned ? 'Unpin conversation' : 'Pin conversation to top'}
-          aria-label={targetUser.isPinned ? 'Unpin conversation' : 'Pin conversation to top'}
-        >
-          {targetUser.isPinned ? <PinOff size={15} /> : <Pin size={15} />}
-        </button>
-        <button
-          type="button"
-          className="remove-conversation-btn"
-          onClick={onRemove}
-          title="Remove from conversation list"
-          aria-label={`Remove ${targetUser.fullName} from conversation list`}
-        >
-          <Trash2 size={15} />
-        </button>
-      </div>
     </div>
   );
 };

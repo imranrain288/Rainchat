@@ -207,7 +207,10 @@ export const EncryptionProvider = ({ children }) => {
 
   const decryptMessage = useCallback(async (message) => {
     if (!message) return message;
-    let decrypted = message;
+    let decrypted = {
+      ...message,
+      originalContent: message.originalContent || message.content,
+    };
     if (message.encryption?.version === 1) {
       try {
         if (!identity?.privateKey || identity.userId !== user?._id) throw new Error('Local key unavailable');
@@ -230,10 +233,26 @@ export const EncryptionProvider = ({ children }) => {
           payload = null;
         }
         decrypted = payload?.payloadVersion === 1
-          ? { ...message, content: payload.content, attachmentName: payload.attachmentName || '', decryptionFailed: false }
-          : { ...message, content: decodedContent, decryptionFailed: false };
+          ? {
+              ...message,
+              content: payload.content,
+              originalContent: payload.content,
+              attachmentName: payload.attachmentName || '',
+              decryptionFailed: false,
+            }
+          : {
+              ...message,
+              content: decodedContent,
+              originalContent: decodedContent,
+              decryptionFailed: false,
+            };
       } catch {
-        decrypted = { ...message, content: 'Unable to decrypt this message on this device.', decryptionFailed: true };
+        decrypted = {
+          ...message,
+          content: 'Unable to decrypt this message on this device.',
+          originalContent: 'Unable to decrypt this message on this device.',
+          decryptionFailed: true,
+        };
       }
     }
     if (message.replyTo) decrypted = { ...decrypted, replyTo: await decryptMessage(message.replyTo) };
@@ -271,8 +290,39 @@ export const EncryptionProvider = ({ children }) => {
     return crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
   }, [error, identity, status, user?._id]);
 
+  const createGroupCallKeys = useCallback(async (recipients = []) => {
+    if (status !== 'ready' || !identity || identity.userId !== user?._id) {
+      throw new Error(error || 'End-to-end encryption is not ready on this device.');
+    }
+    const generatedKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const rawKey = await crypto.subtle.exportKey('raw', generatedKey);
+    const mediaKey = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
+
+    const wrappedKeysByUserId = {};
+    for (const recipient of recipients) {
+      const recipientKey = recipient?.encryptionPublicKey;
+      const recipientId = String(recipient?._id || recipient);
+      if (recipientKey && recipientId) {
+        try {
+          const publicKey = await crypto.subtle.importKey(
+            'spki',
+            fromBase64(recipientKey),
+            { name: 'RSA-OAEP', hash: 'SHA-256' },
+            false,
+            ['encrypt'],
+          );
+          const wrapped = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, publicKey, rawKey);
+          wrappedKeysByUserId[recipientId] = toBase64(wrapped);
+        } catch (e) {
+          console.warn(`Could not wrap group call key for user ${recipientId}:`, e);
+        }
+      }
+    }
+    return { mediaKey, wrappedKeysByUserId };
+  }, [error, identity, status, user?._id]);
+
   return (
-    <EncryptionContext.Provider value={{ status, error, publicKey: identity?.publicKey || '', encryptContent, decryptMessage, createCallKey, unwrapCallKey, resetEncryptionIdentity }}>
+    <EncryptionContext.Provider value={{ status, error, publicKey: identity?.publicKey || '', encryptContent, decryptMessage, createCallKey, createGroupCallKeys, unwrapCallKey, resetEncryptionIdentity }}>
       {children}
     </EncryptionContext.Provider>
   );

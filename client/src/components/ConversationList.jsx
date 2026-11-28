@@ -12,8 +12,6 @@ export const ConversationList = ({ searchQuery, onSelectUser }) => {
         users,
         selectedUser,
         loadingUsers,
-        toggleConversationPin,
-        removeConversationFromList,
     } = useChat();
     const { user } = useAuth();
     const { socket } = useSocket();
@@ -53,12 +51,13 @@ export const ConversationList = ({ searchQuery, onSelectUser }) => {
     }, [activeView, socket, user?._id, decryptMessage]);
 
     const filteredUsers = users.filter((u) => {
+        if (!u) return false;
         if (!searchQuery) return true;
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.toLowerCase().trim();
         return (
-            u.fullName.toLowerCase().includes(q) ||
-            u.username.toLowerCase().includes(q) ||
-            (u.email && u.email.toLowerCase().includes(q))
+            (u.fullName || '').toLowerCase().includes(q) ||
+            (u.username || '').toLowerCase().includes(q) ||
+            (u.email || '').toLowerCase().includes(q)
         );
     });
 
@@ -102,12 +101,6 @@ export const ConversationList = ({ searchQuery, onSelectUser }) => {
                                 targetUser={targetUser}
                                 isSelected={selectedUser?._id === targetUser._id}
                                 onClick={() => onSelectUser(targetUser)}
-                                onPinToggle={() => toggleConversationPin(targetUser._id)}
-                                onRemove={() => {
-                                    if (window.confirm(`Remove ${targetUser.fullName} from your conversation list? Their message history will be kept.`)) {
-                                        removeConversationFromList(targetUser._id);
-                                    }
-                                }}
                             />
                         ))}
                     </div>

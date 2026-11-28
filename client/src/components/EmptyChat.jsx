@@ -14,7 +14,7 @@ export const EmptyChat = () => {
       </div>
 
       <h2 className="empty-chat-title">
-        Hello, {user?.fullName?.split(' ')[0] || 'there'}! 👋
+        Hello, {user?.fullName?.split(' ')[0] || 'there'}!
       </h2>
       <p className="empty-chat-description">
         Welcome to Conversa. Select any registered member from the conversation list on the left to start a real-time conversation.

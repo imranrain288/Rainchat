@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { X, Save, RefreshCw, CheckCircle2, Trash2, AlertCircle } from 'lucide-react';
 
@@ -19,12 +19,36 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
   const [fullName, setFullName] = useState(user?.fullName || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [avatar, setAvatar] = useState(user?.avatar || '');
+  const [displayPreference, setDisplayPreference] = useState(
+    user?.displayPreference || 'original'
+  );
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
+  const [profileError, setProfileError] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
 
+  useEffect(() => {
+    if (isOpen && user) {
+      setFullName(user.fullName || '');
+      setBio(user.bio || '');
+      setAvatar(user.avatar || '');
+      setDisplayPreference(user.displayPreference || 'original');
+      setProfileError('');
+      setSuccessMsg('');
+    }
+  }, [isOpen, user?.fullName, user?.bio, user?.avatar, user?.displayPreference]);
+
   if (!isOpen || !user) return null;
+
+  const handlePreferenceClick = async (nextPref) => {
+    setDisplayPreference(nextPref);
+    try {
+      await updateProfile({ displayPreference: nextPref });
+    } catch (err) {
+      console.warn('Preference switch sync warning:', err);
+    }
+  };
 
   const handleRandomize = () => {
     const seed = Math.random().toString(36).substring(7);
@@ -33,16 +57,30 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setSaving(true);
+    setProfileError('');
     setSuccessMsg('');
+
+    const trimmedName = fullName.trim();
+    if (!trimmedName) {
+      setProfileError('Full name cannot be empty.');
+      return;
+    }
+
+    if (!/^[a-zA-Z]+(?:\s+[a-zA-Z]+)*$/.test(trimmedName)) {
+      setProfileError('Full name must contain only letters.');
+      return;
+    }
+
+    setSaving(true);
     try {
-      await updateProfile({ fullName, bio, avatar });
+      await updateProfile({ fullName: trimmedName, bio, avatar, displayPreference });
       setSuccessMsg('Profile updated successfully!');
       setTimeout(() => {
         setSuccessMsg('');
         onClose();
       }, 1000);
     } catch (err) {
+      setProfileError(err.message || 'Failed to update profile.');
       console.error(err);
     } finally {
       setSaving(false);
@@ -77,6 +115,13 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
           <div className="alert-box alert-success">
             <CheckCircle2 size={10} />
             <span>{successMsg}</span>
+          </div>
+        )}
+
+        {profileError && (
+          <div className="alert-box alert-error">
+            <AlertCircle size={18} />
+            <span>{profileError}</span>
           </div>
         )}
 
@@ -139,6 +184,32 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
               maxLength={120}
               placeholder="What's on your mind?"
             />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Message Display & Translation (Code-Switch Chat)</label>
+            <div className="script-preference-group" role="radiogroup" aria-label="Message Display Script and Translation">
+              {[
+                { value: 'original', label: 'Original', hint: 'As typed' },
+                { value: 'devanagari', label: 'Devanagari (देवनागरी)', hint: 'kal xa → कल छ' },
+                { value: 'roman', label: 'Roman (ABC)', hint: 'भोलि छ → bholi xa' },
+                { value: 'english', label: 'English (Translate)', hint: 'Nepali/Hindi → English' },
+                { value: 'nepali', label: 'Nepali (नेपाली अनुवाद)', hint: 'English/Hindi → नेपाली' },
+                { value: 'hindi', label: 'Hindi (हिन्दी अनुवाद)', hint: 'English/Nepali → हिन्दी' },
+              ].map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={displayPreference === option.value}
+                  className={`script-pref-option ${displayPreference === option.value ? 'active' : ''}`}
+                  onClick={() => handlePreferenceClick(option.value)}
+                >
+                  <strong>{option.label}</strong>
+                  <span>{option.hint}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <button type="submit" className="btn-primary" disabled={saving}>

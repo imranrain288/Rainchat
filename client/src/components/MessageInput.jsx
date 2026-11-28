@@ -1,9 +1,66 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useChat } from '../context/ChatContext';
 import { useAuth } from '../context/AuthContext';
-import { Send, Smile, Paperclip, X, FileText, Mic, Camera, CircleStop } from 'lucide-react';
+import { Send, Smile, Paperclip, X, FileText, Mic, Camera, CircleStop, Languages, RotateCcw, Check, CalendarClock, Clock, BarChart2, Plus, Sparkles, Pencil } from 'lucide-react';
+import { api } from '../services/api';
+import { convert } from '../services/transliteration/index.js';
+import { getSmartReplies } from '../services/smartReply.service';
 
-const QUICK_EMOJIS = ['👋', '😊','😀',' 😢','😠',' 😮 ',' 😍 ', '🔥', '🚀', '❤️', '🎉', '👍', '✨', '💻', '🙌'];
+const EMOJI_CATEGORIES = {
+    avatars: {
+        label: 'Avatars & Roles',
+        icon: '🧑‍💻',
+        emojis: [
+            '🧑‍💻', '👨‍💻', '👩‍💻', '🧑‍🔬', '👨‍🔬', '👩‍🔬', '🧑‍🎨', '👨‍🎨', '👩‍🎨', '🧑‍🚀', '👨‍🚀', '👩‍🚀',
+            '🧑‍🍳', '👨‍🍳', '👩‍🍳', '🧑‍🏫', '👨‍🏫', '👩‍🏫', '🧑‍🎓', '👨‍🎓', '👩‍🎓', '🧑‍⚕️', '👨‍⚕️', '👩‍⚕️',
+            '🥷', '🕵️‍♂️', '🕵️‍♀️', '👮‍♂️', '👮‍♀️', '👷‍♂️', '👷‍♀️', '🤴', '👸', '🦸‍♂️', '🦸‍♀️', '🦹‍♂️',
+            '🦹‍♀️', '🧙‍♂️', '🧙‍♀️', '🧚‍♂️', '🧚‍♀️', '🧛‍♂️', '🧛‍♀️', '🧜‍♂️', '🧜‍♀️', '🧝‍♂️', '🧝‍♀️', '🧞‍♂️',
+            '🧞‍♀️', '🧟‍♂️', '🧟‍♀️', '👶', '🧒', '👦', '👧', '🧑', '👱', '👨', '🧔', '👩',
+            '🧓', '👴', '👵', '👼', '🎅', '🤶', '🕺', '💃', '🏃', '🧗', '🧘'
+        ],
+    },
+    faces: {
+        label: 'Smiles & Expressions',
+        icon: '😀',
+        emojis: [
+            '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '🙃', '🫠', '😉', '😊', '😇',
+            '🥰', '😍', '🤩', '😘', '😗', '😚', '😋', '😛', '😜', '🤪', '😝', '🤑', '🤗', '🫣',
+            '🤫', '🤔', '🫡', '🤐', '🤨', '😐', '😑', '😶', '🫥', '😏', '😒', '🙄', '😬', '🤥',
+            '😌', '😔', '😪', '🤤', '😴', '😷', '🤒', '🤕', '🤢', '🤮', '🤧', '🥵', '🥶', '🥴',
+            '😵', '🤯', '🤠', '🥳', '🥸', '😎', '🤓', '🧐', '😕', '😟', '🙁', '😮', '😯', '😲',
+            '😳', '🥺', '🥹', '😦', '😧', '😨', '😰', '😥', '😢', '😭', '😱', '😖', '😣', '😞',
+            '😓', '😩', '😫', '🥱', '😤', '😡', '😠', '🤬', '😈', '👿', '💀', '☠️', '💩', '🤡',
+            '👹', '👺', '👻', '👽', '👾', '🤖'
+        ],
+    },
+    gestures: {
+        label: 'Gestures & Hands',
+        icon: '👋',
+        emojis: [
+            '👋', '🤚', '🖐️', '✋', '🖖', '🫱', '🫲', '🫳', '🫴', '👌', '🤌', '🤏', '✌️', '🤞',
+            '🫰', '🤟', '🤘', '🤙', '👈', '👉', '👆', '👇', '☝️', '🫵', '👍', '👎', '✊', '👊',
+            '🤛', '🤜', '👏', '🙌', '🫶', '👐', '🤲', '🤝', '🙏', '✍️', '💅', '🤳', '💪', '🦾'
+        ],
+    },
+    hearts: {
+        label: 'Hearts & Love',
+        icon: '❤️',
+        emojis: [
+            '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🤎', '💔', '❤️‍🔥', '❤️‍🩹', '❣️', '💕',
+            '💞', '💓', '💗', '💖', '💘', '💝', '💟', '💋', '💌', '💐', '🌹', '🥀', '🌺', '🌸', '💮'
+        ],
+    },
+    vibes: {
+        label: 'Vibes & Fun',
+        icon: '🔥',
+        emojis: [
+            '🔥', '🚀', '✨', '⭐', '🌟', '💫', '💥', '💯', '🎉', '🎊', '🎈', '🎁', '🏆', '🥇',
+            '🎯', '💡', '💻', '📱', '☕', '🍕', '🍔', '🍟', '🍻', '🥂', '🍾', '🍩', '🍦', '🍿',
+            '🎮', '🎧', '🎵', '🎶', '🕶️', '👑', '💎'
+        ],
+    },
+};
 
 const MAX_ATTACHMENT_SIZE = 8 * 1024 * 1024;
 const MAX_RECORDING_MS = 120_000;
@@ -17,20 +74,34 @@ const ALLOWED_DOCUMENT_TYPES = [
 ];
 
 export const MessageInput = ({ replyTo, onClearReply }) => {
-    const { sendMessage, sendTypingStatus, selectedUser } = useChat();
+    const { sendMessage, sendTypingStatus, selectedUser, createPoll, messages } = useChat();
     const { user } = useAuth();
     const [content, setContent] = useState('');
     const [imageFile, setImageFile] = useState(null);
     const [imagePreview, setImagePreview] = useState('');
     const [imageError, setImageError] = useState('');
     const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
+    const [activeEmojiCat, setActiveEmojiCat] = useState('avatars');
+    const [isPollModalOpen, setIsPollModalOpen] = useState(false);
+    const [pollQuestion, setPollQuestion] = useState('');
+    const [pollOptions, setPollOptions] = useState(['', '']);
+    const [pollAllowMultiple, setPollAllowMultiple] = useState(false);
+    const [pollSubmitting, setPollSubmitting] = useState(false);
+    const [pollError, setPollError] = useState('');
     const [sending, setSending] = useState(false);
     const [isRecording, setIsRecording] = useState(false);
     const [isCameraOpen, setIsCameraOpen] = useState(false);
+    const [translatingDraft, setTranslatingDraft] = useState(false);
+    const [draftOriginal, setDraftOriginal] = useState('');
+    const [draftTranslated, setDraftTranslated] = useState('');
+    const [isShowingOriginal, setIsShowingOriginal] = useState(false);
+    const [currentDraftLang, setCurrentDraftLang] = useState('');
+    const [dismissedReplyMsgId, setDismissedReplyMsgId] = useState(null);
 
     const textareaRef = useRef(null);
     const formRef = useRef(null);
     const fileInputRef = useRef(null);
+    const emojiPickerRef = useRef(null);
     const typingTimeoutRef = useRef(null);
     const recorderRef = useRef(null);
     const cameraStreamRef = useRef(null);
@@ -42,6 +113,21 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
     useEffect(() => () => {
         if (imagePreview) URL.revokeObjectURL(imagePreview);
     }, [imagePreview]);
+
+    useEffect(() => {
+        if (!isEmojiPickerOpen) return;
+        const handleOutsideClick = (event) => {
+            if (
+                emojiPickerRef.current &&
+                !emojiPickerRef.current.contains(event.target) &&
+                !event.target.closest('.emoji-toggle-btn')
+            ) {
+                setIsEmojiPickerOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleOutsideClick);
+        return () => document.removeEventListener('mousedown', handleOutsideClick);
+    }, [isEmojiPickerOpen]);
 
     useEffect(() => {
         if (isCameraOpen && cameraVideoRef.current && cameraStreamRef.current) {
@@ -67,7 +153,12 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         setImageFile(null);
         setImagePreview('');
         setContent('');
+        setDraftOriginal('');
+        setDraftTranslated('');
+        setIsShowingOriginal(false);
+        setCurrentDraftLang('');
         setImageError('');
+        setDismissedReplyMsgId(null);
     }, [selectedUser?._id]);
 
     const stopCamera = () => {
@@ -181,7 +272,15 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
 
     // Handle typing debounce
     const handleInputChange = (e) => {
-        setContent(e.target.value);
+        const val = e.target.value;
+        setContent(val);
+
+        if (draftOriginal && val !== draftOriginal && val !== draftTranslated) {
+            setDraftOriginal('');
+            setDraftTranslated('');
+            setIsShowingOriginal(false);
+            setCurrentDraftLang('');
+        }
 
         // Emit typing indicator
         sendTypingStatus(true);
@@ -193,6 +292,135 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         }, 1500);
     };
 
+    const TRANSLATE_CYCLE = ['english', 'nepali', 'hindi', 'devanagari', 'roman'];
+    const COMPOSER_LANG_OPTIONS = [
+        { value: 'english', label: 'English' },
+        { value: 'nepali', label: 'नेपाली' },
+        { value: 'hindi', label: 'हिन्दी' },
+        { value: 'devanagari', label: 'देवनागरी' },
+        { value: 'roman', label: 'Roman' },
+    ];
+
+    const handleTranslateDraft = async (explicitTarget) => {
+        const requestedTarget = typeof explicitTarget === 'string' ? explicitTarget : '';
+        const textToTranslate = draftOriginal || content.trim();
+        if (!textToTranslate || translatingDraft) return;
+
+        let nextTarget = 'english';
+        if (requestedTarget) {
+            nextTarget = requestedTarget;
+        } else if (!currentDraftLang) {
+            if (user?.displayPreference && user.displayPreference !== 'original') {
+                nextTarget = user.displayPreference;
+            } else {
+                // If text already has Devanagari script, default to English;
+                // if written in Roman/English, default to Nepali
+                nextTarget = /[\u0900-\u097F]/.test(textToTranslate) ? 'english' : 'nepali';
+            }
+        } else {
+            const currentIndex = TRANSLATE_CYCLE.indexOf(currentDraftLang);
+            nextTarget = TRANSLATE_CYCLE[(currentIndex + 1) % TRANSLATE_CYCLE.length];
+        }
+
+        try {
+            setTranslatingDraft(true);
+            setImageError('');
+            let res = await api.translateText(textToTranslate, nextTarget);
+            let translated = res?.result?.content ?? res?.translatedText ?? res?.text;
+
+            // If the translated output is identical to the source text (e.g. English -> English)
+            // and this is the initial automatic translation, automatically advance to the contrasting target
+            if (!requestedTarget && !currentDraftLang && translated === textToTranslate) {
+                const alternateTarget = nextTarget === 'english' ? 'nepali' : 'english';
+                const nextRes = await api.translateText(textToTranslate, alternateTarget);
+                const altTranslated = nextRes?.result?.content ?? nextRes?.translatedText ?? nextRes?.text;
+                if (altTranslated && altTranslated !== textToTranslate) {
+                    nextTarget = alternateTarget;
+                    translated = altTranslated;
+                }
+            }
+
+            if (typeof translated === 'string') {
+                if (!draftOriginal) {
+                    setDraftOriginal(textToTranslate);
+                }
+                setDraftTranslated(translated);
+                setContent(translated);
+                setIsShowingOriginal(false);
+                setCurrentDraftLang(nextTarget);
+            }
+        } catch (err) {
+            console.warn('Draft translation error, using local fallback:', err);
+            const fallbackText = convert(textToTranslate, nextTarget)?.text || textToTranslate;
+            if (!draftOriginal) {
+                setDraftOriginal(textToTranslate);
+            }
+            setDraftTranslated(fallbackText);
+            setContent(fallbackText);
+            setIsShowingOriginal(false);
+            setCurrentDraftLang(nextTarget);
+        } finally {
+            setTranslatingDraft(false);
+            textareaRef.current?.focus();
+        }
+    };
+
+    const handleToggleShowOriginal = () => {
+        if (!draftOriginal) return;
+        if (isShowingOriginal) {
+            setContent(draftTranslated || draftOriginal);
+            setIsShowingOriginal(false);
+        } else {
+            setContent(draftOriginal);
+            setIsShowingOriginal(true);
+        }
+        textareaRef.current?.focus();
+    };
+
+    const latestIncomingMessage = useMemo(() => {
+        if (!messages || messages.length === 0 || !user?._id) return null;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+            const m = messages[i];
+            if (!m || ['call', 'deleted', 'poll'].includes(m.messageType)) continue;
+            if (m.senderId === user._id) {
+                return null;
+            }
+            if (m.content && !m.decryptionFailed) {
+                return m;
+            }
+        }
+        return null;
+    }, [messages, user?._id]);
+
+    const smartReplies = useMemo(() => {
+        if (!latestIncomingMessage || latestIncomingMessage._id === dismissedReplyMsgId) {
+            return [];
+        }
+        if (content.trim() || imageFile || isRecording) {
+            return [];
+        }
+        return getSmartReplies(latestIncomingMessage.content || '');
+    }, [latestIncomingMessage, dismissedReplyMsgId, content, imageFile, isRecording]);
+
+    const handleSendSmartReply = async (replyText) => {
+        if (!replyText || sending) return;
+        try {
+            setSending(true);
+            setDismissedReplyMsgId(latestIncomingMessage?._id || true);
+            await sendMessage(replyText, 'text');
+        } catch (error) {
+            console.error('Failed to send smart reply:', error);
+        } finally {
+            setSending(false);
+        }
+    };
+
+    const handleInsertSmartReply = (replyText) => {
+        setContent(replyText);
+        setDismissedReplyMsgId(latestIncomingMessage?._id || true);
+        textareaRef.current?.focus();
+    };
+
     const handleSubmit = async (e) => {
         if (e) e.preventDefault();
         const textToSend = content.trim();
@@ -200,6 +428,7 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
 
         try {
             setSending(true);
+            setDismissedReplyMsgId(latestIncomingMessage?._id || true);
             sendTypingStatus(false);
             if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 
@@ -217,6 +446,10 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
             if (textToSend) await sendMessage(textToSend, 'text', imageFile ? null : replyTo);
 
             setContent('');
+            setDraftOriginal('');
+            setDraftTranslated('');
+            setIsShowingOriginal(false);
+            setCurrentDraftLang('');
             setImageFile(null);
             setImagePreview('');
             setImageError('');
@@ -228,6 +461,54 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         } finally {
             setSending(false);
             textareaRef.current?.focus();
+        }
+    };
+
+    const handleAddPollOption = () => {
+        if (pollOptions.length >= 10) return;
+        setPollOptions((prev) => [...prev, '']);
+    };
+
+    const handleRemovePollOption = (idx) => {
+        if (pollOptions.length <= 2) return;
+        setPollOptions((prev) => prev.filter((_, i) => i !== idx));
+    };
+
+    const handlePollOptionChange = (idx, value) => {
+        setPollOptions((prev) => {
+            const copy = [...prev];
+            copy[idx] = value;
+            return copy;
+        });
+    };
+
+    const handleCreatePollSubmit = async (e) => {
+        e?.preventDefault();
+        const trimmedQuestion = pollQuestion.trim();
+        if (!trimmedQuestion) {
+            setPollError('Please enter a question for the poll.');
+            return;
+        }
+
+        const validOptions = pollOptions.map((o) => o.trim()).filter(Boolean);
+        if (validOptions.length < 2) {
+            setPollError('Please provide at least 2 non-empty options.');
+            return;
+        }
+
+        try {
+            setPollSubmitting(true);
+            setPollError('');
+            await createPoll(trimmedQuestion, validOptions, pollAllowMultiple);
+            setPollQuestion('');
+            setPollOptions(['', '']);
+            setPollAllowMultiple(false);
+            setIsPollModalOpen(false);
+        } catch (err) {
+            console.error('Failed to create poll:', err);
+            setPollError(err.message || 'Failed to create poll.');
+        } finally {
+            setPollSubmitting(false);
         }
     };
 
@@ -251,7 +532,6 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
 
     const handleAddEmoji = (emoji) => {
         setContent((prev) => prev + emoji);
-        setIsEmojiPickerOpen(false);
         textareaRef.current?.focus();
     };
 
@@ -279,16 +559,68 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
 
     return (
         <div className="chat-composer-container">
-            {isCameraOpen && (
-                <div className="camera-capture-backdrop" role="dialog" aria-modal="true" aria-label="Capture a photo">
-                    <div className="camera-capture-panel">
-                        <video ref={cameraVideoRef} autoPlay muted playsInline aria-label="Camera preview" />
+            {isCameraOpen && typeof document !== 'undefined' && createPortal(
+                <div
+                    className="camera-capture-backdrop"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Capture a photo"
+                    onClick={stopCamera}
+                >
+                    <div className="camera-capture-panel" onClick={(e) => e.stopPropagation()}>
+                        <div className="camera-capture-header">
+                            <h3><Camera size={18} /> Take a Photo</h3>
+                            <button
+                                type="button"
+                                className="camera-close-btn"
+                                onClick={stopCamera}
+                                title="Close camera"
+                                aria-label="Close camera"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+                        <div className="camera-video-wrapper">
+                            <video
+                                ref={cameraVideoRef}
+                                autoPlay
+                                muted
+                                playsInline
+                                aria-label="Camera preview"
+                            />
+                        </div>
                         <div className="camera-capture-actions">
-                            <button type="button" className="composer-btn" onClick={stopCamera} aria-label="Close camera">Cancel</button>
-                            <button type="button" className="camera-capture-button" onClick={capturePhoto} title="Capture photo" aria-label="Capture photo"><Camera size={20} /></button>
+                            <button
+                                type="button"
+                                className="camera-action-cancel"
+                                onClick={stopCamera}
+                                aria-label="Cancel"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                className="camera-capture-button"
+                                onClick={capturePhoto}
+                                title="Capture photo"
+                                aria-label="Capture photo"
+                            >
+                                <Camera size={22} />
+                            </button>
+                            <button
+                                type="button"
+                                className="camera-action-ok"
+                                onClick={capturePhoto}
+                                title="Take photo"
+                                aria-label="Take photo"
+                            >
+                                <Check size={16} />
+                                <span>OK</span>
+                            </button>
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
             {(replyTo || imageFile || imageError) && (
                 <div className="composer-context-bar">
@@ -316,19 +648,121 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                 </div>
             )}
 
-            {/* Quick Emoji Bar */}
+            {/* Emoji & Avatar Picker */}
             {isEmojiPickerOpen && (
-                <div className="emoji-popup-bar">
-                    {QUICK_EMOJIS.map((emoji, idx) => (
+                <div ref={emojiPickerRef} className="emoji-popup-bar" role="dialog" aria-label="Emoji & Avatar picker">
+                    <div className="emoji-picker-header">
+                        <div className="emoji-category-tabs">
+                            {Object.entries(EMOJI_CATEGORIES).map(([catKey, cat]) => (
+                                <button
+                                    key={catKey}
+                                    type="button"
+                                    className={`emoji-cat-tab ${activeEmojiCat === catKey ? 'active' : ''}`}
+                                    onClick={() => setActiveEmojiCat(catKey)}
+                                    title={cat.label}
+                                    aria-label={cat.label}
+                                >
+                                    <span>{cat.icon}</span>
+                                </button>
+                            ))}
+                        </div>
                         <button
-                            key={idx}
                             type="button"
-                            className="emoji-btn"
-                            onClick={() => handleAddEmoji(emoji)}
+                            className="emoji-picker-close"
+                            onClick={() => setIsEmojiPickerOpen(false)}
+                            title="Close emoji picker"
+                            aria-label="Close emoji picker"
                         >
-                            {emoji}
+                            <X size={15} />
                         </button>
-                    ))}
+                    </div>
+                    <div className="emoji-grid">
+                        {EMOJI_CATEGORIES[activeEmojiCat]?.emojis.map((emoji, idx) => (
+                            <button
+                                key={idx}
+                                type="button"
+                                className="emoji-btn"
+                                onClick={() => handleAddEmoji(emoji)}
+                                title={emoji}
+                            >
+                                {emoji}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* Smart Replies Suggested Short Answers */}
+            {smartReplies.length > 0 && (
+                <div className="smart-replies-bar" role="region" aria-label="Suggested quick replies">
+                    <div className="smart-replies-header">
+                        <Sparkles size={13} className="smart-replies-sparkle-icon" />
+                        <span className="smart-replies-label">Suggested:</span>
+                    </div>
+                    <div className="smart-replies-scroll">
+                        {smartReplies.map((reply, idx) => (
+                            <div key={idx} className="smart-reply-chip-group">
+                                <button
+                                    type="button"
+                                    className="smart-reply-chip"
+                                    onClick={() => handleSendSmartReply(reply)}
+                                    disabled={sending}
+                                    title={`Send "${reply}"`}
+                                    aria-label={`Send suggested reply: ${reply}`}
+                                >
+                                    <span>{reply}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="smart-reply-edit-btn"
+                                    onClick={() => handleInsertSmartReply(reply)}
+                                    title={`Edit "${reply}" in composer`}
+                                    aria-label={`Edit suggested reply in composer`}
+                                >
+                                    <Pencil size={11} />
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                    <button
+                        type="button"
+                        className="smart-replies-dismiss-btn"
+                        onClick={() => setDismissedReplyMsgId(latestIncomingMessage?._id || true)}
+                        title="Dismiss suggestions"
+                        aria-label="Dismiss suggested replies"
+                    >
+                        <X size={13} />
+                    </button>
+                </div>
+            )}
+
+            {draftOriginal && (
+                <div className="composer-translate-bar" role="region" aria-label="Draft translation language">
+                    <span className="composer-translate-label">
+                        <Languages size={14} />
+                        <span>Translate to:</span>
+                    </span>
+                    <div className="composer-translate-pills">
+                        {COMPOSER_LANG_OPTIONS.map((opt) => (
+                            <button
+                                key={opt.value}
+                                type="button"
+                                className={`msg-lang-pill ${currentDraftLang === opt.value && !isShowingOriginal ? 'active' : ''}`}
+                                onClick={() => handleTranslateDraft(opt.value)}
+                                disabled={translatingDraft}
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
+                        <button
+                            type="button"
+                            className={`msg-lang-pill ${isShowingOriginal ? 'active' : ''}`}
+                            onClick={handleToggleShowOriginal}
+                            disabled={translatingDraft}
+                        >
+                            Original
+                        </button>
+                    </div>
                 </div>
             )}
 
@@ -355,23 +789,52 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                     </button>
                     <button
                         type="button"
-                        className="composer-btn"
-                        onClick={() => setIsEmojiPickerOpen(!isEmojiPickerOpen)}
-                        title="Emoji picker"
+                        className={`composer-btn emoji-toggle-btn ${isEmojiPickerOpen ? 'active' : ''}`}
+                        onClick={() => setIsEmojiPickerOpen((prev) => !prev)}
+                        title="Emoji and avatar picker"
+                        aria-label="Emoji and avatar picker"
+                        aria-expanded={isEmojiPickerOpen}
                     >
                         <Smile size={20} />
                     </button>
                     <button
                         type="button"
-                        className={`composer-btn ${isRecording ? 'recording' : ''}`}
-                        onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
-                        disabled={sending}
-                        title={isRecording ? 'Stop and send voice message' : 'Record voice message'}
-                        aria-label={isRecording ? 'Stop and send voice message' : 'Record voice message'}
-                        aria-pressed={isRecording}
+                        className={`composer-btn ${translatingDraft ? 'spinning' : ''}`}
+                        onClick={() => handleTranslateDraft()}
+                        disabled={(!content.trim() && !draftOriginal) || translatingDraft}
+                        title={translatingDraft ? 'Translating...' : currentDraftLang ? `Translate text (current: ${currentDraftLang} - click to cycle)` : 'Translate text'}
+                        aria-label="Translate text"
                     >
-                        {isRecording ? <CircleStop size={20} /> : <Mic size={20} />}
+                        <Languages size={20} />
                     </button>
+                    {draftOriginal && (
+                        <button
+                            type="button"
+                            className={`composer-btn ${isShowingOriginal ? 'active' : ''}`}
+                            onClick={handleToggleShowOriginal}
+                            title={isShowingOriginal ? 'Show translated text' : 'Show original text'}
+                            aria-label="Show original"
+                        >
+                            <RotateCcw size={19} />
+                        </button>
+                    )}
+                    {selectedUser?.isGroup && (
+                        <button
+                            type="button"
+                            className="composer-btn poll-trigger-btn"
+                            onClick={() => {
+                                setPollQuestion('');
+                                setPollOptions(['', '']);
+                                setPollError('');
+                                setIsPollModalOpen(true);
+                            }}
+                            disabled={sending}
+                            title="Create a poll in this group"
+                            aria-label="Create a poll in this group"
+                        >
+                            <BarChart2 size={20} />
+                        </button>
+                    )}
                 </div>
 
                 <label htmlFor="chat-message-input" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
@@ -382,21 +845,157 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                     ref={textareaRef}
                     className="composer-textarea"
                     rows={1}
-                    placeholder="Type a message... (Press Enter to send)"
+                    placeholder="Type a message... "
                     value={content}
                     onChange={handleInputChange}
                     onKeyDown={handleKeyDown}
                 />
 
-                <button
-                    type="submit"
-                    className="send-msg-btn"
-                    disabled={(!content.trim() && !imageFile) || sending}
-                    title="Send message (Enter)"
-                >
-                    <Send size={18} />
-                </button>
+                {content.trim() || imageFile ? (
+                    <button
+                        type="submit"
+                        className="send-msg-btn"
+                        disabled={sending}
+                        title="Send message (Enter)"
+                        aria-label="Send message"
+                    >
+                        <Send size={18} />
+                    </button>
+                ) : (
+                    <button
+                        type="button"
+                        className={`send-msg-btn voice-btn ${isRecording ? 'recording' : ''}`}
+                        onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
+                        disabled={sending}
+                        title={isRecording ? 'Stop and send voice message' : 'Record voice message'}
+                        aria-label={isRecording ? 'Stop and send voice message' : 'Record voice message'}
+                        aria-pressed={isRecording}
+                    >
+                        {isRecording ? <CircleStop size={19} /> : <Mic size={19} />}
+                    </button>
+                )}
             </form>
+
+            {/* Create Poll Modal */}
+            {isPollModalOpen && createPortal(
+                <div className="camera-modal-backdrop" onClick={() => !pollSubmitting && setIsPollModalOpen(false)}>
+                    <div className="schedule-modal-card poll-modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="poll-modal-title">
+                        <div className="schedule-modal-header">
+                            <div className="schedule-modal-title" id="poll-modal-title">
+                                <BarChart2 size={20} className="schedule-title-icon" />
+                                <span>Create a Poll</span>
+                            </div>
+                            <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() => setIsPollModalOpen(false)}
+                                disabled={pollSubmitting}
+                                title="Close"
+                                aria-label="Close poll modal"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleCreatePollSubmit}>
+                            <div className="schedule-modal-body">
+                                <div className="poll-field-group">
+                                    <label htmlFor="poll-question-input" className="schedule-section-label">
+                                        Question:
+                                    </label>
+                                    <input
+                                        id="poll-question-input"
+                                        type="text"
+                                        className="schedule-datetime-input poll-input"
+                                        placeholder="Ask a question..."
+                                        value={pollQuestion}
+                                        onChange={(e) => {
+                                            setPollQuestion(e.target.value);
+                                            setPollError('');
+                                        }}
+                                        maxLength={200}
+                                        autoFocus
+                                    />
+                                </div>
+
+                                <div className="poll-field-group">
+                                    <span className="schedule-section-label">Options:</span>
+                                    <div className="poll-options-list">
+                                        {pollOptions.map((opt, idx) => (
+                                            <div key={idx} className="poll-option-row">
+                                                <input
+                                                    type="text"
+                                                    className="schedule-datetime-input poll-input"
+                                                    placeholder={`Option ${idx + 1}`}
+                                                    value={opt}
+                                                    onChange={(e) => handlePollOptionChange(idx, e.target.value)}
+                                                    maxLength={100}
+                                                />
+                                                {pollOptions.length > 2 && (
+                                                    <button
+                                                        type="button"
+                                                        className="poll-option-remove"
+                                                        onClick={() => handleRemovePollOption(idx)}
+                                                        title="Remove option"
+                                                        aria-label="Remove option"
+                                                    >
+                                                        <X size={16} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    {pollOptions.length < 10 && (
+                                        <button
+                                            type="button"
+                                            className="poll-add-option-btn"
+                                            onClick={handleAddPollOption}
+                                        >
+                                            <Plus size={15} />
+                                            <span>Add an option</span>
+                                        </button>
+                                    )}
+                                </div>
+
+                                <div className="poll-settings-row">
+                                    <label className="poll-checkbox-label">
+                                        <input
+                                            type="checkbox"
+                                            checked={pollAllowMultiple}
+                                            onChange={(e) => setPollAllowMultiple(e.target.checked)}
+                                        />
+                                        <span>Allow multiple answers</span>
+                                    </label>
+                                </div>
+
+                                {pollError && (
+                                    <div className="schedule-error-banner">{pollError}</div>
+                                )}
+                            </div>
+
+                            <div className="schedule-modal-footer">
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    onClick={() => setIsPollModalOpen(false)}
+                                    disabled={pollSubmitting}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="btn btn-primary schedule-confirm-btn"
+                                    disabled={pollSubmitting || !pollQuestion.trim()}
+                                >
+                                    {pollSubmitting ? 'Creating...' : 'Create Poll'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>,
+                document.body
+            )}
         </div>
     );
 };

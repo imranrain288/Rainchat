@@ -1,3 +1,8 @@
+import {
+  translateTextResilient,
+  transliterateBatchResilient,
+} from './translator.service.js';
+
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const API_BASE_URL = `${API_ORIGIN}/api`;
 
@@ -36,6 +41,18 @@ export const api = {
     apiRequest('/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
+    }),
+
+  forgotPassword: (email) =>
+    apiRequest('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  resetPassword: ({ email, otp, newPassword }) =>
+    apiRequest('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ email, otp, newPassword }),
     }),
 
   getMe: () => apiRequest('/auth/me'),
@@ -83,7 +100,45 @@ export const api = {
   // Messages
   getMessages: (userId, isGroup = false) => apiRequest(`/messages/${isGroup ? 'group/' : ''}${userId}`),
 
+  transliterateMessages: (items, targetPreference) =>
+    transliterateBatchResilient(items, targetPreference, apiRequest),
+
+  translateText: (text, targetPreference) =>
+    translateTextResilient(text, targetPreference, apiRequest),
+
   getFavoriteMessages: () => apiRequest('/messages/favorites'),
+
+  scheduleMessage: (targetId, messageData, isGroup = false) =>
+    apiRequest(`/messages/schedule/${targetId}`, {
+      method: 'POST',
+      body: JSON.stringify({ ...messageData, isGroup }),
+    }),
+
+  getScheduledMessages: (targetId) =>
+    apiRequest(`/messages/scheduled${targetId ? `?targetId=${targetId}` : ''}`),
+
+  cancelScheduledMessage: (scheduledMessageId) =>
+    apiRequest(`/messages/scheduled/${scheduledMessageId}`, { method: 'DELETE' }),
+
+  sendScheduledMessageNow: (scheduledMessageId) =>
+    apiRequest(`/messages/scheduled/${scheduledMessageId}/send-now`, { method: 'POST' }),
+
+  createPoll: (targetId, pollData, isGroup = true) =>
+    apiRequest(`/messages/poll/${targetId}`, {
+      method: 'POST',
+      body: JSON.stringify({ ...pollData, isGroup }),
+    }),
+
+  votePoll: (messageId, optionId) =>
+    apiRequest(`/messages/poll/${messageId}/vote`, {
+      method: 'PUT',
+      body: JSON.stringify({ optionId }),
+    }),
+
+  closePoll: (messageId) =>
+    apiRequest(`/messages/poll/${messageId}/close`, {
+      method: 'PUT',
+    }),
 
   sendMessage: (userId, messageData, isGroup = false) =>
     apiRequest(`/messages/${isGroup ? 'group/' : 'send/'}${userId}`, {
@@ -102,6 +157,12 @@ export const api = {
 
   toggleFavoriteMessage: (messageId) =>
     apiRequest(`/messages/${messageId}/favorite`, { method: 'PUT' }),
+
+  reportMessage: (messageId, reason = '') =>
+    apiRequest(`/messages/${messageId}/report`, {
+      method: 'PUT',
+      body: JSON.stringify({ reason }),
+    }),
 
   toggleConversationPin: (userId) =>
     apiRequest(`/users/${userId}/conversation/pin`, { method: 'PUT' }),

@@ -1,18 +1,60 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { MessageSquare, Mail, Lock, Eye, EyeOff, ArrowRight, Sparkles, AlertCircle } from 'lucide-react';
+import { api } from '../services/api';
+import {
+  MessageSquare,
+  Mail,
+  Lock,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  ArrowLeft,
+  AlertCircle,
+  CheckCircle2,
+  KeyRound,
+  RefreshCw,
+} from 'lucide-react';
 
 export const LoginPage = ({ onSwitchToSignup }) => {
   const { login } = useAuth();
+
+  // Mode: 'login' | 'forgot-request' | 'forgot-reset'
+  const [view, setView] = useState('login');
+
+  // Login form state
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
-  const handleSubmit = async (e) => {
+  // Forgot password form state
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [otp, setOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Countdown timer for resend OTP
+  useEffect(() => {
+    let timer;
+    if (resendCooldown > 0) {
+      timer = setInterval(() => {
+        setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+      }, 1000);
+    }
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
+
+  // Handle standard Login
+  const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setSuccess('');
 
     if (!identifier.trim() || !password) {
       setError('Please provide your username/email and password.');
@@ -29,15 +71,114 @@ export const LoginPage = ({ onSwitchToSignup }) => {
     }
   };
 
-  const handleQuickDemoLogin = (email, pass) => {
-    setIdentifier(email);
-    setPassword(pass);
+  // Handle Forgot Password - Request OTP Email
+  const handleForgotRequestSubmit = async (e) => {
+    e.preventDefault();
     setError('');
+    setSuccess('');
+
+    const trimmedEmail = forgotEmail.trim().toLowerCase();
+    if (!trimmedEmail) {
+      setError('Please enter your email address.');
+      return;
+    }
+
+    // Email validation rule: starts with letters and valid email format
+    const emailRegex = /^[a-zA-Z][a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailRegex.test(trimmedEmail)) {
+      setError('Email must start with a letter and follow a valid email format (e.g. user@example.com).');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const res = await api.forgotPassword(trimmedEmail);
+      if (res.success) {
+        // NOTE: The OTP is intentionally NEVER shown in the panel.
+        // It is sent only to the user's email address.
+        setView('forgot-reset');
+        setResendCooldown(60);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to send verification code. Please check your email and try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Handle Resend OTP
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || resending) return;
+    setError('');
+
+    try {
+      setResending(true);
+      const res = await api.forgotPassword(forgotEmail.trim().toLowerCase());
+      if (res.success) {
+        setResendCooldown(60);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to resend verification code. Please try again.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  // Handle Reset Password with OTP
+  const handleResetSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+
+    const cleanOtp = otp.trim();
+    if (!cleanOtp || cleanOtp.length !== 6) {
+      setError('Please enter the complete 6-digit OTP code sent to your email.');
+      return;
+    }
+
+    if (!newPassword) {
+      setError('Please enter a new password.');
+      return;
+    }
+
+    if (newPassword.length < 6) {
+      setError('New password must be at least 6 characters long.');
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      setError('New passwords do not match. Please re-type them.');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const res = await api.resetPassword({
+        email: forgotEmail.trim().toLowerCase(),
+        otp: cleanOtp,
+        newPassword,
+      });
+
+      if (res.success) {
+        setSuccess('Password reset successfully! Please sign in with your new password.');
+        setIdentifier(forgotEmail);
+        setPassword('');
+        setOtp('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setView('login');
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to reset password. Please verify the OTP code.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div className="auth-page-wrapper">
       <div className="auth-card">
+        {/* Brand Header */}
         <div className="auth-brand">
           <div className="brand-icon-box">
             <MessageSquare size={24} />
@@ -50,9 +191,7 @@ export const LoginPage = ({ onSwitchToSignup }) => {
           </div>
         </div>
 
-        <h2 className="auth-title">Welcome back</h2>
-        <p className="auth-subtitle">Sign in to your account to continue chatting</p>
-
+        {/* Global Error Alert */}
         {error && (
           <div className="alert-box alert-error">
             <AlertCircle size={18} />
@@ -60,76 +199,351 @@ export const LoginPage = ({ onSwitchToSignup }) => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit}>
-          <div className="form-group">
-            <label className="form-label" htmlFor="login-identifier">
-              Email or Username
-            </label>
-            <div className="input-container">
-              <Mail className="input-icon" size={18} />
-              <input
-                id="login-identifier"
-                type="text"
-                className="text-input"
-                placeholder="e.g. imran@example.com or imranr"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                autoComplete="username"
-                required
-              />
-            </div>
+        {/* Global Success Alert */}
+        {success && (
+          <div className="alert-box alert-success">
+            <CheckCircle2 size={18} />
+            <span>{success}</span>
           </div>
+        )}
 
-          <div className="form-group">
-            <label className="form-label" htmlFor="login-password">
-              Password
-            </label>
-            <div className="input-container">
-              <Lock className="input-icon" size={18} />
-              <input
-                id="login-password"
-                type={showPassword ? 'text' : 'password'}
-                className="text-input"
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
+        {/* VIEW 1: LOGIN */}
+        {view === 'login' && (
+          <>
+            <h2 className="auth-title">Welcome back</h2>
+            <p className="auth-subtitle">Sign in to your account to continue chatting</p>
+
+            <form onSubmit={handleLoginSubmit}>
+              <div className="form-group">
+                <label className="form-label" htmlFor="login-identifier">
+                  Email or Username
+                </label>
+                <div className="input-container">
+                  <Mail className="input-icon" size={18} />
+                  <input
+                    id="login-identifier"
+                    type="text"
+                    className="text-input"
+                    placeholder="e.g. imran@example.com or imranr"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    autoComplete="username"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="form-label" htmlFor="login-password">
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    className="auth-link"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      font: 'inherit',
+                      fontSize: '0.8rem',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                    onClick={() => {
+                      setError('');
+                      setSuccess('');
+                      if (identifier.includes('@')) {
+                        setForgotEmail(identifier);
+                      }
+                      setView('forgot-request');
+                    }}
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="input-container">
+                  <Lock className="input-icon" size={18} />
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    className="text-input"
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowPassword(!showPassword)}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              <button type="submit" className="btn-primary" disabled={loading}>
+                {loading ? (
+                  <span>Authenticating...</span>
+                ) : (
+                  <>
+                    <span>Sign In</span>
+                    <ArrowRight size={18} />
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div className="auth-footer">
+              Don't have an account yet?
               <button
                 type="button"
-                className="password-toggle-btn"
-                onClick={() => setShowPassword(!showPassword)}
-                title={showPassword ? 'Hide password' : 'Show password'}
+                className="auth-link"
+                onClick={onSwitchToSignup}
+                style={{ background: 'none', border: 'none', font: 'inherit' }}
               >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                Create account
               </button>
             </div>
-          </div>
+          </>
+        )}
 
-          <button type="submit" className="btn-primary" disabled={loading}>
-            {loading ? (
-              <span>Authenticating...</span>
-            ) : (
-              <>
-                <span>Sign In to Dashboard </span>
-                <ArrowRight size={18} />
-              </>
-            )}
-          </button>
-        </form>
+        {/* VIEW 2: FORGOT PASSWORD - REQUEST OTP */}
+        {view === 'forgot-request' && (
+          <>
+            <button
+              type="button"
+              className="auth-back-btn"
+              onClick={() => {
+                setError('');
+                setView('login');
+              }}
+            >
+              <ArrowLeft size={16} />
+              <span>Back to sign in</span>
+            </button>
 
-        <div className="auth-footer">
-          Don't have an account yet?
-          <button
-            type="button"
-            className="auth-link"
-            onClick={onSwitchToSignup}
-            style={{ background: 'none', border: 'none', font: 'inherit' }}
-          >
-            Create account
-          </button>
-        </div>
+            <h2 className="auth-title">Forgot Password?</h2>
+            <p className="auth-subtitle">
+              Enter your registered email address. We will send a 6-digit OTP verification code to your email.
+            </p>
+
+            <form onSubmit={handleForgotRequestSubmit}>
+              <div className="form-group">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="form-label" htmlFor="forgot-email">
+                    Registered Email Address
+                  </label>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    Must start with a letter
+                  </span>
+                </div>
+                <div className="input-container">
+                  <Mail className="input-icon" size={18} />
+                  <input
+                    id="forgot-email"
+                    type="email"
+                    className="text-input"
+                    placeholder="e.g. user@example.com"
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    autoComplete="email"
+                    required
+                  />
+                </div>
+              </div>
+
+              <button type="submit" className="btn-primary" disabled={loading}>
+                {loading ? (
+                  <span>Sending Verification Code...</span>
+                ) : (
+                  <>
+                    <span>Send Verification OTP</span>
+                    <ArrowRight size={18} />
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div className="auth-footer">
+              Remember your credentials?
+              <button
+                type="button"
+                className="auth-link"
+                onClick={() => {
+                  setError('');
+                  setView('login');
+                }}
+                style={{ background: 'none', border: 'none', font: 'inherit' }}
+              >
+                Sign in
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* VIEW 3: RESET PASSWORD - ENTER OTP & NEW PASSWORD */}
+        {view === 'forgot-reset' && (
+          <>
+            <button
+              type="button"
+              className="auth-back-btn"
+              onClick={() => {
+                setError('');
+                setView('forgot-request');
+              }}
+            >
+              <ArrowLeft size={16} />
+              <span>Change email</span>
+            </button>
+
+            <h2 className="auth-title">Reset Password</h2>
+            <p className="auth-subtitle">
+              Enter the 6-digit verification code sent to your email and create a new password.
+            </p>
+
+            {/* Email notification box - OTP is NOT displayed on panel, explicitly pointing user to their inbox */}
+            <div className="alert-box alert-success" style={{ marginBottom: '1.25rem' }}>
+              <Mail size={18} />
+              <div style={{ fontSize: '0.85rem' }}>
+                OTP sent to <strong>{forgotEmail}</strong>. Please check your email inbox and spam folder.
+              </div>
+            </div>
+
+            <form onSubmit={handleResetSubmit}>
+              <div className="form-group">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="form-label" htmlFor="reset-otp">
+                    6-Digit Verification Code (OTP)
+                  </label>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    Check your email inbox
+                  </span>
+                </div>
+                <div className="input-container">
+                  <KeyRound className="input-icon" size={18} />
+                  <input
+                    id="reset-otp"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    className="text-input otp-input"
+                    placeholder="------"
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    autoComplete="one-time-code"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="reset-new-password">
+                  New Password (min. 6 characters)
+                </label>
+                <div className="input-container">
+                  <Lock className="input-icon" size={18} />
+                  <input
+                    id="reset-new-password"
+                    type={showNewPassword ? 'text' : 'password'}
+                    className="text-input"
+                    placeholder="Enter new password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    autoComplete="new-password"
+                    minLength={6}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowNewPassword(!showNewPassword)}
+                    title={showNewPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="reset-confirm-password">
+                  Confirm New Password
+                </label>
+                <div className="input-container">
+                  <Lock className="input-icon" size={18} />
+                  <input
+                    id="reset-confirm-password"
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    className="text-input"
+                    placeholder="Re-type new password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
+                    minLength={6}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    title={showConfirmPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              <button type="submit" className="btn-primary" disabled={loading} style={{ marginTop: '1.25rem' }}>
+                {loading ? (
+                  <span>Resetting Password...</span>
+                ) : (
+                  <>
+                    <span>Confirm & Reset Password</span>
+                    <ArrowRight size={18} />
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: '1.25rem' }}>
+              <button
+                type="button"
+                className="demo-pill"
+                disabled={resendCooldown > 0 || resending}
+                onClick={handleResendOtp}
+                style={{
+                  cursor: resendCooldown > 0 || resending ? 'not-allowed' : 'pointer',
+                  opacity: resendCooldown > 0 ? 0.7 : 1,
+                }}
+              >
+                <RefreshCw size={14} className={resending ? 'spin' : ''} />
+                <span>
+                  {resending
+                    ? 'Resending OTP...'
+                    : resendCooldown > 0
+                      ? `Resend OTP in ${resendCooldown}s`
+                      : 'Resend OTP to Email'}
+                </span>
+              </button>
+            </div>
+
+            <div className="auth-footer">
+              <button
+                type="button"
+                className="auth-link"
+                onClick={() => {
+                  setError('');
+                  setView('login');
+                }}
+                style={{ background: 'none', border: 'none', font: 'inherit' }}
+              >
+                Return to Sign in
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

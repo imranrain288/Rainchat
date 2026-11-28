@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { MessageSquare, User, AtSign, Mail, Lock, Eye, EyeOff, Sparkles, ArrowRight, AlertCircle, RefreshCw } from 'lucide-react';
+import { MessageSquare, User, AtSign, Mail, Lock, Eye, EyeOff, ArrowRight, AlertCircle, RefreshCw } from 'lucide-react';
 
 const PRESET_AVATARS = [
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
@@ -32,8 +32,38 @@ export const SignupPage = ({ onSwitchToLogin }) => {
     e.preventDefault();
     setError('');
 
-    if (!fullName.trim() || !username.trim() || !email.trim() || !password) {
+    const trimmedFullName = fullName.trim();
+    const trimmedUsername = username.trim().toLowerCase();
+    const trimmedEmail = email.trim().toLowerCase();
+
+    if (!trimmedFullName || !trimmedUsername || !trimmedEmail || !password) {
       setError('Please fill in all mandatory fields.');
+      return;
+    }
+
+    // 1. Name validation: all are letters
+    const nameRegex = /^[a-zA-Z]+(?:\s+[a-zA-Z]+)*$/;
+    if (!nameRegex.test(trimmedFullName)) {
+      setError('Full name must contain only letters.');
+      return;
+    }
+
+    // 2. Username validation: all are letters and no white space
+    const usernameRegex = /^[a-zA-Z]+$/;
+    if (!usernameRegex.test(trimmedUsername)) {
+      setError('Username must contain only letters and no white space or numbers.');
+      return;
+    }
+
+    if (trimmedUsername.length < 3) {
+      setError('Username must be at least 3 characters long.');
+      return;
+    }
+
+    // 3. Email validation: start with letters and email valid format rule
+    const emailRegex = /^[a-zA-Z][a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailRegex.test(trimmedEmail)) {
+      setError('Email must start with a letter and follow a valid email format (e.g. user@example.com).');
       return;
     }
 
@@ -45,9 +75,9 @@ export const SignupPage = ({ onSwitchToLogin }) => {
     try {
       setLoading(true);
       await signup({
-        fullName,
-        username,
-        email,
+        fullName: trimmedFullName,
+        username: trimmedUsername,
+        email: trimmedEmail,
         password,
         avatar: selectedAvatar,
         bio,
@@ -107,9 +137,12 @@ export const SignupPage = ({ onSwitchToLogin }) => {
 
             </div>
           <div className="form-group">
-            <label className="form-label" htmlFor="signup-fullname">
-              Full Name
-            </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label className="form-label" htmlFor="signup-fullname">
+                Full Name
+              </label>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Letters only</span>
+            </div>
             <div className="input-container">
               <User className="input-icon" size={18} />
               <input
@@ -125,9 +158,12 @@ export const SignupPage = ({ onSwitchToLogin }) => {
           </div>
 
           <div className="form-group">
-            <label className="form-label" htmlFor="signup-username">
-              Username
-            </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label className="form-label" htmlFor="signup-username">
+                Username
+              </label>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Letters only, no spaces</span>
+            </div>
             <div className="input-container">
               <AtSign className="input-icon" size={18} />
               <input
@@ -135,7 +171,6 @@ export const SignupPage = ({ onSwitchToLogin }) => {
                 type="text"
                 className="text-input"
                 placeholder="e.g. imranr"
-
                 value={username}
                 onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))}
                 autoComplete="username"
@@ -145,9 +180,12 @@ export const SignupPage = ({ onSwitchToLogin }) => {
           </div>
 
           <div className="form-group">
-            <label className="form-label" htmlFor="signup-email">
-              Email Address
-            </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label className="form-label" htmlFor="signup-email">
+                Email Address
+              </label>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Must start with a letter</span>
+            </div>
             <div className="input-container">
               <Mail className="input-icon" size={18} />
               <input

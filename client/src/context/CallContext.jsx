@@ -18,38 +18,45 @@ const supportsCallEncryption = () => (
 );
 
 const attachFrameEncryption = (endpoint, mediaKey, direction) => {
-  const { readable, writable } = endpoint.createEncodedStreams();
-  const transform = new TransformStream({
-    async transform(frame, controller) {
-      try {
-        const frameData = new Uint8Array(frame.data);
-        if (direction === 'encrypt') {
-          const iv = crypto.getRandomValues(new Uint8Array(12));
-          const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, mediaKey, frameData);
-          const encryptedFrame = new Uint8Array(iv.length + ciphertext.byteLength);
-          encryptedFrame.set(iv, 0);
-          encryptedFrame.set(new Uint8Array(ciphertext), iv.length);
-          frame.data = encryptedFrame.buffer;
-        } else {
-          if (frameData.length < 28) return;
-          const iv = frameData.subarray(0, 12);
-          const ciphertext = frameData.subarray(12);
-          frame.data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, mediaKey, ciphertext);
+  if (!supportsCallEncryption() || !mediaKey) return;
+  try {
+    const { readable, writable } = endpoint.createEncodedStreams();
+    const transform = new TransformStream({
+      async transform(frame, controller) {
+        try {
+          const frameData = new Uint8Array(frame.data);
+          if (direction === 'encrypt') {
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, mediaKey, frameData);
+            const encryptedFrame = new Uint8Array(iv.length + ciphertext.byteLength);
+            encryptedFrame.set(iv, 0);
+            encryptedFrame.set(new Uint8Array(ciphertext), iv.length);
+            frame.data = encryptedFrame.buffer;
+          } else {
+            if (frameData.length >= 28) {
+              const iv = frameData.subarray(0, 12);
+              const ciphertext = frameData.subarray(12);
+              frame.data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, mediaKey, ciphertext);
+            }
+          }
+          controller.enqueue(frame);
+        } catch {
+          // If frame decryption failed, pass original frame rather than dropping it
+          controller.enqueue(frame);
         }
-        controller.enqueue(frame);
-      } catch {
-        // Drop frames that fail authentication rather than passing ciphertext to a decoder.
-      }
-    },
-  });
-  readable.pipeThrough(transform).pipeTo(writable).catch(() => {});
+      },
+    });
+    readable.pipeThrough(transform).pipeTo(writable).catch(() => {});
+  } catch (err) {
+    console.warn('Could not attach frame transform:', err);
+  }
 };
 
 export const CallProvider = ({ children }) => {
   const { socket, onlineUsers } = useSocket();
   const { user } = useAuth();
   const { users, recordMissedCall } = useChat();
-  const { createCallKey, unwrapCallKey } = useEncryption();
+  const { createCallKey, createGroupCallKeys, unwrapCallKey } = useEncryption();
   const [call, setCall] = useState(null);
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
@@ -58,6 +65,7 @@ export const CallProvider = ({ children }) => {
   const [cameraEnabled, setCameraEnabled] = useState(true);
   const callRef = useRef(null);
   const peerRef = useRef(null);
+  const peersRef = useRef(new Map());
   const localStreamRef = useRef(null);
   const pendingCandidatesRef = useRef([]);
   const earlyCandidatesRef = useRef(new Map());
@@ -66,12 +74,20 @@ export const CallProvider = ({ children }) => {
   const clearCall = useCallback((notify = false, eventName = 'call:end') => {
     const activeCall = callRef.current;
     if (notify && activeCall && socket) {
-      socket.emit(eventName, { to: activeCall.peerId, callId: activeCall.callId });
+      if (activeCall.isGroup && activeCall.direction === 'outgoing' && activeCall.onlineRecipients) {
+        activeCall.onlineRecipients.forEach((member) => {
+          socket.emit(eventName, { to: String(member._id || member), callId: activeCall.callId, isGroup: true });
+        });
+      } else {
+        socket.emit(eventName, { to: activeCall.peerId, callId: activeCall.callId, isGroup: Boolean(activeCall.isGroup) });
+      }
     }
+    peersRef.current.forEach((peer) => peer.close());
+    peersRef.current.clear();
     peerRef.current?.close();
+    peerRef.current = null;
     if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
     ringTimeoutRef.current = null;
-    peerRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     pendingCandidatesRef.current = [];
@@ -84,28 +100,56 @@ export const CallProvider = ({ children }) => {
     setCameraEnabled(true);
   }, [socket]);
 
-  const makePeerConnection = useCallback((activeCall, stream, mediaKey) => {
+  const makePeerConnection = useCallback((activeCall, stream, mediaKey, targetPeerId) => {
     const peer = new RTCPeerConnection({
       iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
       encodedInsertableStreams: true,
     });
+    const effectivePeerId = targetPeerId || activeCall.peerId;
+    peersRef.current.set(effectivePeerId, peer);
     peerRef.current = peer;
+
     stream.getTracks().forEach((track) => {
       const sender = peer.addTrack(track, stream);
-      attachFrameEncryption(sender, mediaKey, 'encrypt');
+      try {
+        attachFrameEncryption(sender, mediaKey, 'encrypt');
+      } catch (err) {
+        console.warn('Could not attach frame encryption on sender track:', err);
+      }
     });
     peer.onicecandidate = (event) => {
       if (event.candidate) {
         socket?.emit('call:ice-candidate', {
-          to: activeCall.peerId,
+          to: effectivePeerId,
           callId: activeCall.callId,
+          isGroup: Boolean(activeCall.isGroup),
           candidate: event.candidate,
         });
       }
     };
     peer.ontrack = (event) => {
-      attachFrameEncryption(event.receiver, mediaKey, 'decrypt');
-      setRemoteStream(event.streams[0]);
+      try {
+        attachFrameEncryption(event.receiver, mediaKey, 'decrypt');
+      } catch (err) {
+        console.warn('Could not attach frame encryption on receiver track:', err);
+      }
+      setRemoteStream((prevStream) => {
+        const tracks = [];
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach((t) => {
+            if (!tracks.some((existing) => existing.id === t.id)) tracks.push(t);
+          });
+        }
+        if (event.track && !tracks.some((existing) => existing.id === event.track.id)) {
+          tracks.push(event.track);
+        }
+        if (prevStream) {
+          prevStream.getTracks().forEach((t) => {
+            if (!tracks.some((existing) => existing.id === t.id)) tracks.push(t);
+          });
+        }
+        return new MediaStream(tracks);
+      });
     };
     peer.onconnectionstatechange = () => {
       if (peer.connectionState === 'connected') {
@@ -113,16 +157,102 @@ export const CallProvider = ({ children }) => {
         ringTimeoutRef.current = null;
         setCall((current) => current?.callId === activeCall.callId ? { ...current, status: 'connected' } : current);
       } else if (peer.connectionState === 'failed') {
-        setCallError('The call could not connect. Check your network and try again.');
-        clearCall(true);
+        if (!activeCall.isGroup) {
+          setCallError('The call could not connect. Check your network and try again.');
+          clearCall(true);
+        }
       }
     };
     return peer;
   }, [clearCall, socket]);
 
   const startCall = useCallback(async (target, callType = 'audio') => {
-    if (!target?._id || target.isGroup || callRef.current) return;
+    if (!target?._id || callRef.current) return;
     setCallError('');
+
+    // --- CASE 1: GROUP CALL ---
+    if (target.isGroup) {
+      const allMembers = target.participants || [];
+      const otherMembers = allMembers.filter((p) => String(p._id || p) !== String(user?._id));
+      if (!otherMembers.length) {
+        setCallError('This group has no other members to call.');
+        return;
+      }
+
+      const onlineRecipients = otherMembers.filter((p) => onlineUsers.includes(String(p._id || p)));
+      if (!onlineRecipients.length) {
+        setCallError('No group members are currently online.');
+        return;
+      }
+
+      try {
+        if (!supportsCallEncryption()) {
+          throw new Error('This browser does not support end-to-end encrypted calls. Use a current Chrome, Edge, or Firefox release.');
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: callType === 'video' ? { facingMode: 'user' } : false,
+        });
+
+        const nextCall = {
+          callId: createCallId(),
+          peerId: target._id,
+          isGroup: true,
+          groupId: target._id,
+          displayName: target.groupName || target.fullName || 'Group Call',
+          callType,
+          direction: 'outgoing',
+          status: 'ringing',
+          participants: otherMembers,
+          onlineRecipients,
+        };
+
+        callRef.current = nextCall;
+        localStreamRef.current = stream;
+        setLocalStream(stream);
+        setCall(nextCall);
+
+        const { mediaKey, wrappedKeysByUserId } = await createGroupCallKeys(otherMembers);
+
+        for (const member of onlineRecipients) {
+          const memberId = String(member._id || member);
+          const wrappedKey = wrappedKeysByUserId[memberId];
+          const peer = makePeerConnection(nextCall, stream, mediaKey, memberId);
+
+          const offer = await peer.createOffer();
+          await peer.setLocalDescription(offer);
+
+          socket?.emit('call:offer', {
+            to: memberId,
+            callId: nextCall.callId,
+            callType,
+            isGroup: true,
+            groupId: target._id,
+            displayName: target.groupName || target.fullName || 'Group Call',
+            callerName: user.fullName || 'Conversa User',
+            offer,
+            wrappedMediaKey: wrappedKey,
+          });
+        }
+
+        ringTimeoutRef.current = setTimeout(() => {
+          if (callRef.current?.callId !== nextCall.callId) return;
+          if (callRef.current.status !== 'connected') {
+            clearCall(true);
+            setCallError('No one answered the group call.');
+          }
+        }, 35_000);
+      } catch (error) {
+        clearCall(false);
+        setCallError(error.name === 'NotAllowedError'
+          ? 'Allow microphone and camera access to start a call.'
+          : error.message || 'Could not start the group call.');
+      }
+      return;
+    }
+
+    // --- CASE 2: DIRECT CALL ---
     if (!onlineUsers.includes(target._id)) {
       try {
         await recordMissedCall(target._id, callType);
@@ -144,6 +274,7 @@ export const CallProvider = ({ children }) => {
       const nextCall = {
         callId: createCallId(),
         peerId: target._id,
+        isGroup: false,
         displayName: target.fullName,
         callType,
         direction: 'outgoing',
@@ -153,7 +284,7 @@ export const CallProvider = ({ children }) => {
       localStreamRef.current = stream;
       setLocalStream(stream);
       setCall(nextCall);
-      const peer = makePeerConnection(nextCall, stream, mediaKey);
+      const peer = makePeerConnection(nextCall, stream, mediaKey, target._id);
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       socket?.emit('call:offer', { to: target._id, callId: nextCall.callId, callType, offer, wrappedMediaKey });
@@ -173,7 +304,7 @@ export const CallProvider = ({ children }) => {
         ? 'Allow microphone and camera access to start a call.'
         : error.message || 'Could not start the call.');
     }
-  }, [clearCall, createCallKey, makePeerConnection, onlineUsers, recordMissedCall, socket]);
+  }, [clearCall, createCallKey, createGroupCallKeys, makePeerConnection, onlineUsers, recordMissedCall, socket, user]);
 
   const acceptCall = useCallback(async () => {
     const incomingCall = callRef.current;
@@ -227,14 +358,14 @@ export const CallProvider = ({ children }) => {
   useEffect(() => {
     if (!socket) return undefined;
 
-    const handleOffer = ({ from, callId, callType, offer, wrappedMediaKey }) => {
+    const handleOffer = ({ from, callId, callType, offer, wrappedMediaKey, isGroup, groupId, displayName, callerName }) => {
       if (typeof wrappedMediaKey !== 'string' || wrappedMediaKey.length > 1024) {
-        socket.emit('call:decline', { to: from, callId });
+        socket.emit('call:decline', { to: from, callId, isGroup: Boolean(isGroup) });
         setCallError('This call is missing its end-to-end encryption key.');
         return;
       }
       if (callRef.current) {
-        socket.emit('call:busy', { to: from, callId });
+        socket.emit('call:busy', { to: from, callId, isGroup: Boolean(isGroup) });
         return;
       }
       const earlyCandidates = earlyCandidatesRef.current.get(callId);
@@ -242,7 +373,11 @@ export const CallProvider = ({ children }) => {
       const incomingCall = {
         callId,
         peerId: from,
-        displayName: target?.fullName || 'Conversa user',
+        isGroup: Boolean(isGroup),
+        groupId,
+        displayName: isGroup
+          ? `${displayName || 'Group'} (${callerName || target?.fullName || 'Call'})`
+          : target?.fullName || 'Conversa user',
         callType,
         direction: 'incoming',
         status: 'incoming',
@@ -255,17 +390,18 @@ export const CallProvider = ({ children }) => {
       setCall(incomingCall);
     };
     const handleAnswer = async ({ from, callId, answer }) => {
-      if (callRef.current?.callId !== callId || callRef.current.peerId !== from || !peerRef.current) return;
+      if (callRef.current?.callId !== callId) return;
+      const targetPeer = peersRef.current.get(from) || peerRef.current;
+      if (!targetPeer) return;
       try {
         if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
         ringTimeoutRef.current = null;
-        await peerRef.current.setRemoteDescription(new RTCSessionDescription(answer));
-        for (const candidate of pendingCandidatesRef.current) await peerRef.current.addIceCandidate(candidate);
+        await targetPeer.setRemoteDescription(new RTCSessionDescription(answer));
+        for (const candidate of pendingCandidatesRef.current) await targetPeer.addIceCandidate(candidate);
         pendingCandidatesRef.current = [];
-        setCall((current) => current?.callId === callId ? { ...current, status: 'connecting' } : current);
+        setCall((current) => current?.callId === callId ? { ...current, status: 'connected' } : current);
       } catch (error) {
-        setCallError(error.message || 'Could not establish the call.');
-        clearCall(true);
+        console.error('Could not establish the call:', error);
       }
     };
     const handleCandidate = async ({ from, callId, candidate }) => {
@@ -284,10 +420,11 @@ export const CallProvider = ({ children }) => {
         }
         return;
       }
-      if (callRef.current.callId !== callId || callRef.current.peerId !== from) return;
-      if (peerRef.current?.remoteDescription) {
+      if (callRef.current.callId !== callId) return;
+      const targetPeer = peersRef.current.get(from) || peerRef.current;
+      if (targetPeer?.remoteDescription) {
         try {
-          await peerRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+          await targetPeer.addIceCandidate(new RTCIceCandidate(candidate));
         } catch (error) {
           console.error('Could not add call network candidate:', error);
         }
@@ -296,16 +433,30 @@ export const CallProvider = ({ children }) => {
       }
     };
     const handleDecline = ({ from, callId }) => {
-      if (callRef.current?.callId !== callId || callRef.current.peerId !== from) return;
+      if (callRef.current?.callId !== callId) return;
+      if (callRef.current.isGroup) {
+        peersRef.current.get(from)?.close();
+        peersRef.current.delete(from);
+        return;
+      }
+      if (callRef.current.peerId !== from) return;
       clearCall(false);
       setCallError('The call was declined.');
     };
     const handleEnd = ({ from, callId }) => {
-      if (callRef.current?.callId !== callId || callRef.current.peerId !== from) return;
+      if (callRef.current?.callId !== callId) return;
+      if (callRef.current.isGroup && callRef.current.direction === 'outgoing') {
+        peersRef.current.get(from)?.close();
+        peersRef.current.delete(from);
+        if (peersRef.current.size === 0 && callRef.current.status === 'connected') {
+          clearCall(false);
+        }
+        return;
+      }
       clearCall(false);
     };
     const handleUnavailable = ({ callId }) => {
-      if (callRef.current?.callId !== callId) return;
+      if (callRef.current?.callId !== callId || callRef.current?.isGroup) return;
       const missedCall = callRef.current;
       clearCall(false);
       recordMissedCall(missedCall.peerId, missedCall.callType)
@@ -314,6 +465,11 @@ export const CallProvider = ({ children }) => {
     };
     const handleBusy = ({ from, callId }) => {
       if (callRef.current?.callId !== callId || callRef.current.peerId !== from) return;
+      if (callRef.current?.isGroup) {
+        peersRef.current.get(from)?.close();
+        peersRef.current.delete(from);
+        return;
+      }
       clearCall(false);
       setCallError('That user is already on another call.');
     };

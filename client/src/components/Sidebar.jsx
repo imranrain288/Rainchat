@@ -3,11 +3,11 @@ import { useAuth } from '../context/AuthContext';
 import { useChat } from '../context/ChatContext';
 import { ConversationList } from './ConversationList';
 import { UserProfileModal } from './UserProfileModal';
-import { Search, LogOut, Settings, Sun, Moon, UsersRound, X } from 'lucide-react';
+import { Search, LogOut, Settings, Sun, Moon, UsersRound, X, RefreshCw } from 'lucide-react';
 
 export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) => {
-  const { user, logout } = useAuth();
-  const { users, createGroup } = useChat();
+  const { user, logout, updateProfile } = useAuth();
+  const { users, loadUsers, loadingUsers, createGroup } = useChat();
   const [searchQuery, setSearchQuery] = useState('');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
@@ -51,7 +51,6 @@ export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) =>
                 alt={user?.fullName}
                 className="avatar-img"
               />
-              <span className="status-badge online" />
             </div>
             <div className="user-text-info">
               <span className="user-name">{user?.fullName}</span>
@@ -107,6 +106,16 @@ export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) =>
         <span className="section-title">Registered Members</span>
         <div className="conversation-header-tools">
           <span className="registered-count-badge">{users.length}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => loadUsers(searchQuery)}
+            title="Refresh members list"
+            aria-label="Refresh members list"
+            disabled={loadingUsers}
+          >
+            <RefreshCw size={14} className={loadingUsers ? 'spin' : ''} />
+          </button>
           <button type="button" className="icon-btn" onClick={() => setIsGroupModalOpen(true)} title="Create group" aria-label="Create group">
             <UsersRound size={17} />
           </button>

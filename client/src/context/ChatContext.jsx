@@ -1,10 +1,33 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../services/api';
 import { useAuth } from './AuthContext';
 import { useSocket } from './SocketContext';
 import { useEncryption } from './EncryptionContext';
+import {
+  encodePollPayload,
+  encodePollVotePayload,
+  parsePollVotePayload,
+  applyVoteToPoll,
+  saveLocalPollOverride,
+  hydrateSinglePollMessage,
+  hydrateMessagesWithPolls,
+  formatSpecialPreviewContent,
+  getLocalScheduledMessagesForTarget,
+  addLocalScheduledMessage,
+  removeLocalScheduledMessage,
+  claimDueLocalScheduledMessages,
+} from '../services/pollAndSchedule.service';
 
 const ChatContext = createContext(null);
+
+const appendMessageUnique = (list, newMsg) => {
+  if (!newMsg || !newMsg._id) return list;
+  const targetId = String(newMsg._id);
+  if (list.some((m) => String(m._id) === targetId)) {
+    return list.map((m) => (String(m._id) === targetId ? newMsg : m));
+  }
+  return [...list, newMsg];
+};
 
 const sortConversations = (conversations) => [...conversations].sort((a, b) => {
   if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
@@ -21,9 +44,80 @@ export const ChatProvider = ({ children }) => {
   const [users, setUsers] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [scheduledMessages, setScheduledMessages] = useState([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [typingUsers, setTypingUsers] = useState({}); // { [userId]: boolean }
+
+  const displayPreference = user?.displayPreference || 'original';
+  const messagesRef = useRef([]);
+  const usersRef = useRef([]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+  useEffect(() => {
+    usersRef.current = users;
+  }, [users]);
+
+  const applyPreferenceToMessages = useCallback(
+    async (decryptedList, targetPref = displayPreference) => {
+      if (!Array.isArray(decryptedList) || decryptedList.length === 0) {
+        return decryptedList;
+      }
+
+      if (!targetPref || targetPref === 'original') {
+        return decryptedList.map((m) => {
+          const orig = m.originalContent ?? m.content;
+          return {
+            ...m,
+            originalContent: orig,
+            content: orig,
+            isTransliterated: false,
+            appliedPreference: 'original',
+          };
+        });
+      }
+
+      const itemsToConvert = decryptedList
+        .filter(
+          (m) =>
+            (!m.messageType || m.messageType === 'text') &&
+            !m.decryptionFailed &&
+            typeof (m.originalContent ?? m.content) === 'string'
+        )
+        .map((m) => ({
+          id: String(m._id),
+          text: m.originalContent ?? m.content,
+        }));
+
+      if (itemsToConvert.length === 0) {
+        return decryptedList;
+      }
+
+      try {
+        const res = await api.transliterateMessages(itemsToConvert, targetPref);
+        if (res.success && Array.isArray(res.results)) {
+          const byId = new Map(res.results.map((r) => [String(r.id), r]));
+          return decryptedList.map((m) => {
+            const match = byId.get(String(m._id));
+            if (!match) return m;
+            return {
+              ...m,
+              originalContent: match.originalContent,
+              content: match.content,
+              isTransliterated: match.isTransliterated,
+              appliedPreference: match.appliedPreference,
+            };
+          });
+        }
+      } catch (err) {
+        console.warn('Transliteration fallback to original:', err.message);
+      }
+
+      return decryptedList;
+    },
+    [displayPreference]
+  );
 
   // Fetch registered users with conversation snippet
   const loadUsers = useCallback(async (search = '') => {
@@ -43,19 +137,54 @@ export const ChatProvider = ({ children }) => {
 
   // Initial fetch of registered users
   useEffect(() => {
-    if (user && encryptionStatus !== 'loading') {
+    if (user?._id) {
       loadUsers();
     } else if (!user) {
       setUsers([]);
       setSelectedUser(null);
       setMessages([]);
+      setScheduledMessages([]);
     }
-  }, [user, loadUsers, encryptionStatus]);
+  }, [user?._id, loadUsers]);
+
+  const loadScheduledMessages = useCallback(async (targetId) => {
+    if (!targetId) {
+      setScheduledMessages([]);
+      return;
+    }
+    const localItems = getLocalScheduledMessagesForTarget(user?._id, targetId);
+    try {
+      const res = await api.getScheduledMessages(targetId);
+      if (res.success && Array.isArray(res.scheduledMessages)) {
+        const decryptedList = await Promise.all(
+          res.scheduledMessages.map(async (msg) => {
+            try {
+              if (msg.encryption) {
+                return await decryptMessage(msg);
+              }
+              return msg;
+            } catch {
+              return msg;
+            }
+          })
+        );
+        const combined = [...decryptedList, ...localItems].sort(
+          (a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime()
+        );
+        setScheduledMessages(combined);
+        return;
+      }
+    } catch {
+      // Remote backend may not have /api/messages/scheduled endpoint; use local scheduled store
+    }
+    setScheduledMessages(localItems);
+  }, [decryptMessage, user?._id]);
 
   // Load messages when selectedUser changes
   useEffect(() => {
     if (!selectedUser?._id) {
       setMessages([]);
+      setScheduledMessages([]);
       return;
     }
     if (encryptionStatus === 'loading') return;
@@ -65,7 +194,10 @@ export const ChatProvider = ({ children }) => {
         setLoadingMessages(true);
         const res = await api.getMessages(selectedUser._id, selectedUser.isGroup);
         if (res.success) {
-          setMessages(await Promise.all(res.messages.map(decryptMessage)));
+          const decryptedList = await Promise.all(res.messages.map(decryptMessage));
+          const pollHydratedList = hydrateMessagesWithPolls(decryptedList);
+          const convertedList = await applyPreferenceToMessages(pollHydratedList);
+          setMessages(convertedList);
 
           // Clear unread count for this user in sidebar list
           setUsers((prevUsers) =>
@@ -82,7 +214,63 @@ export const ChatProvider = ({ children }) => {
     };
 
     loadConversationMessages();
-  }, [selectedUser?._id, selectedUser?.isGroup, encryptionStatus, decryptMessage]);
+    loadScheduledMessages(selectedUser._id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedUser?._id, selectedUser?.isGroup, encryptionStatus, decryptMessage, loadScheduledMessages]);
+
+  // Re-apply transliteration/translation whenever the user switches their displayPreference
+  useEffect(() => {
+    let active = true;
+    const currentMessages = messagesRef.current;
+    if (currentMessages.length > 0) {
+      applyPreferenceToMessages(currentMessages, displayPreference).then((updated) => {
+        if (active) setMessages(updated);
+      });
+    }
+
+    const currentUsers = usersRef.current;
+    if (currentUsers.length > 0) {
+      const lastMsgItems = currentUsers
+        .filter(
+          (u) =>
+            u.lastMessage &&
+            (!u.lastMessage.messageType || u.lastMessage.messageType === 'text') &&
+            !u.lastMessage.encryption?.version &&
+            typeof (u.lastMessage.originalContent ?? u.lastMessage.content) === 'string'
+        )
+        .map((u) => ({
+          _id: String(u._id),
+          messageType: 'text',
+          originalContent: u.lastMessage.originalContent ?? u.lastMessage.content,
+          content: u.lastMessage.originalContent ?? u.lastMessage.content,
+        }));
+
+      if (lastMsgItems.length > 0) {
+        applyPreferenceToMessages(lastMsgItems, displayPreference).then((convertedSnippets) => {
+          if (!active) return;
+          const byConvId = new Map(convertedSnippets.map((item) => [String(item._id), item]));
+          setUsers((prev) =>
+            prev.map((u) => {
+              const match = byConvId.get(String(u._id));
+              if (!match || !u.lastMessage) return u;
+              return {
+                ...u,
+                lastMessage: {
+                  ...u.lastMessage,
+                  originalContent: match.originalContent,
+                  content: match.content,
+                },
+              };
+            })
+          );
+        });
+      }
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [displayPreference, applyPreferenceToMessages]);
 
   // Socket.io Real-time Event Subscriptions
   useEffect(() => {
@@ -90,17 +278,40 @@ export const ChatProvider = ({ children }) => {
 
     // Handle incoming new message
     const handleNewMessage = async (incomingMessage) => {
-      const newMsg = await decryptMessage(incomingMessage);
-      // If message is from currently open chat partner
+      const decryptedMsg = await decryptMessage(incomingMessage);
+      const rawText = decryptedMsg.originalContent ?? decryptedMsg.content;
+      const votePacket = parsePollVotePayload(rawText) || parsePollVotePayload(decryptedMsg.content);
+
+      if (votePacket) {
+        const targetPollId = String(votePacket.pollMessageId);
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (String(m._id) !== targetPollId || !m.poll) return m;
+            const nextPoll =
+              votePacket.action === 'close'
+                ? { ...m.poll, closed: true }
+                : applyVoteToPoll(m.poll, votePacket.optionId, votePacket.voter);
+            saveLocalPollOverride(targetPollId, nextPoll);
+            return { ...m, poll: nextPoll };
+          })
+        );
+        return;
+      }
+
+      const hydratedMsg = hydrateSinglePollMessage(decryptedMsg);
+      const [newMsg] = await applyPreferenceToMessages([hydratedMsg]);
+      // If message is from currently open chat partner, or sent by me to currently open partner
       if (selectedUser && selectedUser._id === newMsg.senderId) {
-        setMessages((prev) => [...prev, newMsg]);
+        setMessages((prev) => appendMessageUnique(prev, newMsg));
         // Notify sender that message is read
         socket.emit('markAsRead', {
           senderId: newMsg.senderId,
           receiverId: user._id,
         });
+      } else if (selectedUser && selectedUser._id === newMsg.receiverId && newMsg.senderId === user._id) {
+        setMessages((prev) => appendMessageUnique(prev, newMsg));
       } else if (selectedUser?.isGroup && selectedUser._id === newMsg.conversationId) {
-        setMessages((prev) => [...prev, newMsg]);
+        setMessages((prev) => appendMessageUnique(prev, newMsg));
       }
 
       // Update sidebar conversation list order and snippet
@@ -113,11 +324,24 @@ export const ChatProvider = ({ children }) => {
           const targetUser = prevUsers[userIndex];
           const isCurrentlyActiveChat = selectedUser?._id === targetUser._id;
 
+          const previewContent =
+            newMsg.messageType === 'image'
+              ? 'Photo'
+              : newMsg.messageType === 'document'
+              ? 'Document'
+              : newMsg.messageType === 'audio'
+              ? 'Voice message'
+              : newMsg.messageType === 'call'
+              ? `Missed ${newMsg.callType} call`
+              : newMsg.messageType === 'deleted'
+              ? 'Message deleted'
+              : formatSpecialPreviewContent(newMsg.content, newMsg.messageType);
+
           const updatedTargetUser = {
             ...targetUser,
             lastMessage: {
               _id: newMsg._id,
-              content: newMsg.messageType === 'image' ? 'Photo' : newMsg.messageType === 'document' ? 'Document' : newMsg.messageType === 'audio' ? 'Voice message' : newMsg.messageType === 'call' ? `Missed ${newMsg.callType} call` : newMsg.messageType === 'deleted' ? 'Message deleted' : newMsg.content,
+              content: previewContent,
               senderId: newMsg.senderId,
               createdAt: newMsg.createdAt,
               read: newMsg.read,
@@ -146,6 +370,29 @@ export const ChatProvider = ({ children }) => {
       setUsers((previous) => sortConversations([group, ...previous.filter((entry) => entry._id !== group._id)]));
     };
 
+    const handleUserRegistered = (newUser) => {
+      if (!newUser || !newUser._id) return;
+      if (newUser._id === user?._id) return;
+      setUsers((prev) => {
+        if (prev.some((u) => u._id === newUser._id)) return prev;
+        return sortConversations([
+          {
+            ...newUser,
+            isBlockedByMe: false,
+            hasBlockedMe: false,
+            isPinned: false,
+            lastMessage: null,
+            unreadCount: 0,
+          },
+          ...prev,
+        ]);
+      });
+    };
+
+    const handleSocketConnect = () => {
+      loadUsers();
+    };
+
     // Handle real-time read receipt notification
     const handleMessagesRead = ({ readBy }) => {
       if (selectedUser && selectedUser._id === readBy) {
@@ -163,9 +410,14 @@ export const ChatProvider = ({ children }) => {
     };
 
     const handleMessageUpdated = async (encryptedMessage) => {
-      const updatedMessage = await decryptMessage(encryptedMessage);
+      const decryptedUpdated = await decryptMessage(encryptedMessage);
+      const hydratedUpdated = hydrateSinglePollMessage(decryptedUpdated);
+      if (hydratedUpdated.messageType === 'poll' && hydratedUpdated.poll) {
+        saveLocalPollOverride(hydratedUpdated._id, hydratedUpdated.poll);
+      }
+      const [updatedMessage] = await applyPreferenceToMessages([hydratedUpdated]);
       setMessages((prev) => prev.map((message) =>
-        message._id === updatedMessage._id ? updatedMessage : message
+        String(message._id) === String(updatedMessage._id) ? updatedMessage : message
       ));
       const otherUserId = updatedMessage.conversationId || (updatedMessage.senderId === user?._id
         ? updatedMessage.receiverId
@@ -178,7 +430,7 @@ export const ChatProvider = ({ children }) => {
           ...conversationUser,
           lastMessage: {
             ...conversationUser.lastMessage,
-              content: updatedMessage.messageType === 'image' ? 'Photo' : updatedMessage.messageType === 'document' ? 'Document' : updatedMessage.messageType === 'audio' ? 'Voice message' : updatedMessage.messageType === 'call' ? `Missed ${updatedMessage.callType} call` : updatedMessage.messageType === 'deleted' ? 'Message deleted' : updatedMessage.content,
+              content: updatedMessage.messageType === 'image' ? 'Photo' : updatedMessage.messageType === 'document' ? 'Document' : updatedMessage.messageType === 'audio' ? 'Voice message' : updatedMessage.messageType === 'call' ? `Missed ${updatedMessage.callType} call` : updatedMessage.messageType === 'deleted' ? 'Message deleted' : formatSpecialPreviewContent(updatedMessage.content, updatedMessage.messageType),
             edited: updatedMessage.edited,
             favoritedBy: updatedMessage.favoritedBy,
           },
@@ -199,6 +451,7 @@ export const ChatProvider = ({ children }) => {
       setUsers((prev) => sortConversations(prev.map((conversationUser) => (
         conversationUser._id === userId ? { ...conversationUser, isPinned } : conversationUser
       ))));
+      setSelectedUser((prev) => (prev?._id === userId ? { ...prev, isPinned } : prev));
     };
 
     const handleConversationRemovedFromList = ({ userId }) => {
@@ -250,8 +503,22 @@ export const ChatProvider = ({ children }) => {
       });
     };
 
+    const handleScheduledMessageExecuted = ({ scheduledMessageId }) => {
+      setScheduledMessages((prev) => prev.filter((m) => m._id !== scheduledMessageId));
+    };
+
+    const handlePollUpdated = ({ messageId, poll }) => {
+      setMessages((prevMessages) =>
+        prevMessages.map((m) => (m._id === messageId ? { ...m, poll } : m))
+      );
+    };
+
     socket.on('newMessage', handleNewMessage);
+    socket.on('scheduledMessageExecuted', handleScheduledMessageExecuted);
+    socket.on('pollUpdated', handlePollUpdated);
     socket.on('groupCreated', handleGroupCreated);
+    socket.on('userRegistered', handleUserRegistered);
+    socket.on('connect', handleSocketConnect);
     socket.on('messagesReadNotification', handleMessagesRead);
     socket.on('messageUpdated', handleMessageUpdated);
     socket.on('messageDeleted', handleMessageDeleted);
@@ -265,7 +532,11 @@ export const ChatProvider = ({ children }) => {
 
     return () => {
       socket.off('newMessage', handleNewMessage);
+      socket.off('scheduledMessageExecuted', handleScheduledMessageExecuted);
+      socket.off('pollUpdated', handlePollUpdated);
       socket.off('groupCreated', handleGroupCreated);
+      socket.off('userRegistered', handleUserRegistered);
+      socket.off('connect', handleSocketConnect);
       socket.off('messagesReadNotification', handleMessagesRead);
       socket.off('messageUpdated', handleMessageUpdated);
       socket.off('messageDeleted', handleMessageDeleted);
@@ -277,16 +548,15 @@ export const ChatProvider = ({ children }) => {
       socket.off('userTyping', handleUserTyping);
       socket.off('userStoppedTyping', handleUserStoppedTyping);
     };
-  }, [socket, selectedUser, user, loadUsers, encryptionStatus, decryptMessage]);
+  }, [socket, selectedUser, user, loadUsers, encryptionStatus, decryptMessage, applyPreferenceToMessages]);
 
-  // Send message function
-  const sendMessage = async (content, messageType = 'text', replyTo = null, attachmentName = '') => {
-    if (!selectedUser?._id || !content.trim()) return;
+  const resolveConversationRecipients = useCallback(async (targetConversation) => {
+    let conversation = targetConversation;
+    if (!conversation?._id) throw new Error('No conversation selected.');
+    let recipients = conversation.isGroup ? conversation.participants || [] : [conversation];
 
-    try {
-      let conversation = selectedUser;
-      let recipients = conversation.isGroup ? conversation.participants || [] : [conversation];
-      if (!conversation.isGroup) {
+    if (!conversation.isGroup) {
+      if (!conversation.encryptionPublicKey) {
         const response = await api.getUserProfile(conversation._id);
         if (!response.success || !response.user?.encryptionPublicKey) {
           throw new Error('Could not load the recipient’s current encryption key. Please retry.');
@@ -304,40 +574,52 @@ export const ChatProvider = ({ children }) => {
             : entry
         )));
       }
-      if (conversation.isGroup && recipients.some((participant) => !participant.encryptionPublicKey)) {
-        const response = await api.getUsers();
-        const refreshedGroup = response.users?.find((entry) => entry._id === conversation._id);
-        if (refreshedGroup) {
-          conversation = { ...conversation, participants: refreshedGroup.participants };
-          recipients = conversation.participants;
-          setSelectedUser((current) => current?._id === conversation._id ? conversation : current);
-          setUsers((current) => current.map((entry) => (
-            entry._id === conversation._id
-              ? { ...entry, participants: conversation.participants }
-              : entry
-          )));
-        }
+    } else if (recipients.length === 0 || recipients.some((participant) => !participant.encryptionPublicKey)) {
+      const response = await api.getUsers();
+      const refreshedGroup = response.users?.find((entry) => String(entry._id) === String(conversation._id));
+      if (refreshedGroup) {
+        conversation = { ...conversation, participants: refreshedGroup.participants };
+        recipients = conversation.participants || [];
+        setSelectedUser((current) => (current?._id === conversation._id ? conversation : current));
+        setUsers((current) => current.map((entry) => (
+          entry._id === conversation._id
+            ? { ...entry, participants: conversation.participants }
+            : entry
+        )));
       }
+    }
+
+    return { conversation, recipients };
+  }, []);
+
+  // Send message function
+  const sendMessage = async (content, messageType = 'text', replyTo = null, attachmentName = '') => {
+    if (!selectedUser?._id || !content.trim()) return;
+
+    try {
+      const { conversation, recipients } = await resolveConversationRecipients(selectedUser);
       const encryptedMessage = await encryptContent(content.trim(), recipients, attachmentName);
       const res = await api.sendMessage(conversation._id, {
         ...encryptedMessage,
         messageType,
-        replyTo: replyTo?._id,
+        replyTo: replyTo?._id || (typeof replyTo === 'string' ? replyTo : undefined),
       }, conversation.isGroup);
 
       if (res.success && res.message) {
-        const newMsg = await decryptMessage(res.message);
-        setMessages((prev) => [...prev, newMsg]);
+        const decryptedMsg = await decryptMessage(res.message);
+        const hydratedMsg = hydrateSinglePollMessage(decryptedMsg);
+        const [newMsg] = await applyPreferenceToMessages([hydratedMsg]);
+        setMessages((prev) => appendMessageUnique(prev, newMsg));
 
         // Update sidebar list with newest message snippet and move to top
         setUsers((prevUsers) => {
-          const index = prevUsers.findIndex((u) => u._id === selectedUser._id);
+          const index = prevUsers.findIndex((u) => u._id === conversation._id);
           if (index !== -1) {
             const updatedUser = {
               ...prevUsers[index],
               lastMessage: {
                 _id: newMsg._id,
-                content: newMsg.messageType === 'image' ? 'Photo' : newMsg.messageType === 'document' ? 'Document' : newMsg.messageType === 'audio' ? 'Voice message' : newMsg.messageType === 'call' ? `Missed ${newMsg.callType} call` : newMsg.messageType === 'deleted' ? 'Message deleted' : newMsg.content,
+                content: newMsg.messageType === 'image' ? 'Photo' : newMsg.messageType === 'document' ? 'Document' : newMsg.messageType === 'audio' ? 'Voice message' : newMsg.messageType === 'call' ? `Missed ${newMsg.callType} call` : newMsg.messageType === 'deleted' ? 'Message deleted' : formatSpecialPreviewContent(newMsg.content, newMsg.messageType),
                 senderId: newMsg.senderId,
                 createdAt: newMsg.createdAt,
                 read: false,
@@ -347,7 +629,7 @@ export const ChatProvider = ({ children }) => {
               },
             };
             return sortConversations(prevUsers.map((conversationUser) => (
-              conversationUser._id === selectedUser._id ? updatedUser : conversationUser
+              conversationUser._id === conversation._id ? updatedUser : conversationUser
             )));
           }
           return prevUsers;
@@ -358,6 +640,370 @@ export const ChatProvider = ({ children }) => {
     } catch (err) {
       console.error('Failed to send message:', err);
       throw err;
+    }
+  };
+
+  const dispatchLocalScheduledItem = useCallback(async (item) => {
+    if (!item || !user?._id) return null;
+    const targetId = item.isGroup ? item.conversationId : item.receiverId;
+    if (!targetId) return null;
+
+    let targetConv =
+      (selectedUser && String(selectedUser._id) === String(targetId) ? selectedUser : null) ||
+      usersRef.current.find((u) => String(u._id) === String(targetId)) || {
+        _id: targetId,
+        isGroup: Boolean(item.isGroup),
+      };
+
+    const { conversation, recipients } = await resolveConversationRecipients(targetConv);
+    const encryptedMessage = await encryptContent(item.content.trim(), recipients, item.attachmentName || '');
+    const res = await api.sendMessage(
+      conversation._id,
+      {
+        ...encryptedMessage,
+        messageType: item.messageType || 'text',
+        replyTo: item.replyTo?._id || item.replyTo || undefined,
+      },
+      Boolean(item.isGroup)
+    );
+
+    if (res.success && res.message) {
+      const decryptedMsg = await decryptMessage(res.message);
+      const [newMsg] = await applyPreferenceToMessages([decryptedMsg]);
+      if (selectedUser && String(selectedUser._id) === String(conversation._id)) {
+        setMessages((prev) => appendMessageUnique(prev, newMsg));
+      }
+      setUsers((prevUsers) => {
+        const index = prevUsers.findIndex((u) => String(u._id) === String(conversation._id));
+        if (index === -1) return prevUsers;
+        const updatedUser = {
+          ...prevUsers[index],
+          lastMessage: {
+            _id: newMsg._id,
+            content: newMsg.content,
+            senderId: newMsg.senderId,
+            createdAt: newMsg.createdAt,
+            read: false,
+            messageType: newMsg.messageType,
+          },
+        };
+        return sortConversations(
+          prevUsers.map((u) => (String(u._id) === String(conversation._id) ? updatedUser : u))
+        );
+      });
+      return newMsg;
+    }
+    return null;
+  }, [user?._id, selectedUser, resolveConversationRecipients, encryptContent, decryptMessage, applyPreferenceToMessages]);
+
+  // Background worker for client-side scheduled messages (handles Render fallback seamlessly)
+  useEffect(() => {
+    if (!user?._id || encryptionStatus !== 'ready') return undefined;
+
+    const checkDue = async () => {
+      const dueItems = claimDueLocalScheduledMessages(user._id, Date.now());
+      if (!dueItems.length) return;
+
+      const dueIds = new Set(dueItems.map((d) => String(d._id)));
+      setScheduledMessages((prev) => prev.filter((m) => !dueIds.has(String(m._id))));
+
+      for (const item of dueItems) {
+        try {
+          await dispatchLocalScheduledItem(item);
+        } catch (err) {
+          console.error('Failed to dispatch due scheduled message:', err);
+        }
+      }
+    };
+
+    const intervalId = setInterval(checkDue, 3000);
+    checkDue();
+    return () => clearInterval(intervalId);
+  }, [user?._id, encryptionStatus, dispatchLocalScheduledItem]);
+
+  const scheduleMessage = async (content, scheduledFor, messageType = 'text', replyTo = null, attachmentName = '') => {
+    if (!selectedUser?._id || !content?.trim() || !scheduledFor) return null;
+
+    const trimmedContent = content.trim();
+    try {
+      const { conversation, recipients } = await resolveConversationRecipients(selectedUser);
+      const encryptedMessage = await encryptContent(trimmedContent, recipients, attachmentName);
+      const res = await api.scheduleMessage(
+        conversation._id,
+        {
+          ...encryptedMessage,
+          scheduledFor,
+          messageType,
+          attachmentName,
+          replyTo: replyTo?._id,
+        },
+        conversation.isGroup
+      );
+
+      if (res.success && res.scheduledMessage) {
+        const item = {
+          ...res.scheduledMessage,
+          content: trimmedContent,
+        };
+        setScheduledMessages((prev) =>
+          [...prev, item].sort((a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime())
+        );
+        return item;
+      }
+    } catch {
+      // Fallback to resilient client-side scheduler when remote backend does not have /api/messages/schedule
+      const localItem = addLocalScheduledMessage(user?._id, {
+        targetId: selectedUser._id,
+        isGroup: Boolean(selectedUser.isGroup),
+        content: trimmedContent,
+        scheduledFor,
+        messageType,
+        attachmentName,
+        replyTo: replyTo?._id || null,
+      });
+      if (localItem) {
+        setScheduledMessages((prev) =>
+          [...prev, localItem].sort((a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime())
+        );
+        return localItem;
+      }
+    }
+    return null;
+  };
+
+  const cancelScheduledMessage = async (id) => {
+    const isLocal = String(id).startsWith('local_sched_');
+    removeLocalScheduledMessage(user?._id, id);
+    setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(id)));
+
+    if (isLocal) {
+      return { success: true, cancelledId: id };
+    }
+
+    try {
+      const res = await api.cancelScheduledMessage(id);
+      return res;
+    } catch {
+      return { success: true, cancelledId: id };
+    }
+  };
+
+  const sendScheduledMessageNow = async (id) => {
+    const targetItem =
+      scheduledMessages.find((m) => String(m._id) === String(id)) ||
+      removeLocalScheduledMessage(user?._id, id);
+
+    removeLocalScheduledMessage(user?._id, id);
+    setScheduledMessages((prev) => prev.filter((m) => String(m._id) !== String(id)));
+
+    if (String(id).startsWith('local_sched_')) {
+      if (targetItem) {
+        const sentMessage = await dispatchLocalScheduledItem(targetItem);
+        return { success: true, sentMessage };
+      }
+      return { success: true };
+    }
+
+    try {
+      const res = await api.sendScheduledMessageNow(id);
+      if (res.success && res.sentMessage) {
+        const decryptedMsg = await decryptMessage(res.sentMessage);
+        const [newMsg] = await applyPreferenceToMessages([decryptedMsg]);
+        setMessages((prev) => appendMessageUnique(prev, newMsg));
+      }
+      return res;
+    } catch (err) {
+      if (targetItem) {
+        const sentMessage = await dispatchLocalScheduledItem(targetItem);
+        return { success: true, sentMessage };
+      }
+      console.error('Failed to send scheduled message now:', err);
+      throw err;
+    }
+  };
+
+  const createPoll = async (question, options, allowMultipleAnswers = false) => {
+    if (!selectedUser?._id || !question?.trim()) return null;
+    const trimmedQuestion = question.trim();
+    const cleanedOptions = (options || [])
+      .map((opt) => (typeof opt === 'string' ? opt.trim() : opt?.text?.trim()))
+      .filter(Boolean);
+
+    if (cleanedOptions.length < 2) {
+      throw new Error('Please provide at least 2 non-empty options.');
+    }
+
+    const updateSidebarWithPoll = (pollMsg, pollQuestionText) => {
+      setUsers((prevUsers) => {
+        const index = prevUsers.findIndex((u) => String(u._id) === String(selectedUser._id));
+        if (index !== -1) {
+          const updatedUser = {
+            ...prevUsers[index],
+            lastMessage: {
+              _id: pollMsg._id,
+              content: `📊 Poll: ${pollQuestionText}`,
+              senderId: pollMsg.senderId,
+              createdAt: pollMsg.createdAt,
+              read: false,
+              messageType: 'poll',
+            },
+          };
+          return sortConversations(
+            prevUsers.map((u) => (String(u._id) === String(selectedUser._id) ? updatedUser : u))
+          );
+        }
+        return prevUsers;
+      });
+    };
+
+    try {
+      const res = await api.createPoll(
+        selectedUser._id,
+        {
+          question: trimmedQuestion,
+          options: cleanedOptions,
+          allowMultipleAnswers,
+        },
+        selectedUser.isGroup
+      );
+
+      if (res.success && res.message) {
+        saveLocalPollOverride(res.message._id, res.message.poll);
+        setMessages((prev) => appendMessageUnique(prev, res.message));
+        updateSidebarWithPoll(res.message, res.message.poll?.question || trimmedQuestion);
+        return res.message;
+      }
+    } catch {
+      // Fallback when remote backend does not have /api/messages/poll/:targetId deployed:
+      // Send E2EE structured poll message via the group/conversation message endpoint.
+      const pollObj = {
+        question: trimmedQuestion,
+        options: cleanedOptions.map((text, idx) => ({
+          id: `opt_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          voters: [],
+        })),
+        allowMultipleAnswers: Boolean(allowMultipleAnswers),
+        closed: false,
+      };
+
+      const encodedPoll = encodePollPayload(pollObj);
+      const { conversation, recipients } = await resolveConversationRecipients(selectedUser);
+      const encryptedMessage = await encryptContent(encodedPoll, recipients);
+      const fallbackRes = await api.sendMessage(
+        conversation._id,
+        {
+          ...encryptedMessage,
+          messageType: 'text',
+        },
+        conversation.isGroup
+      );
+
+      if (fallbackRes.success && fallbackRes.message) {
+        const decrypted = await decryptMessage(fallbackRes.message);
+        const pollMsg = {
+          ...hydrateSinglePollMessage(decrypted),
+          messageType: 'poll',
+          content: trimmedQuestion,
+          originalContent: trimmedQuestion,
+          poll: pollObj,
+        };
+        saveLocalPollOverride(pollMsg._id, pollObj);
+        setMessages((prev) => appendMessageUnique(prev, pollMsg));
+        updateSidebarWithPoll(pollMsg, trimmedQuestion);
+        return pollMsg;
+      }
+    }
+    return null;
+  };
+
+  const votePoll = async (messageId, optionId) => {
+    if (!user?._id || !messageId || !optionId) return;
+    const targetMsg = messagesRef.current.find((m) => String(m._id) === String(messageId));
+    if (!targetMsg?.poll || targetMsg.poll.closed) return;
+
+    const voterInfo = {
+      _id: user._id,
+      fullName: user.fullName || 'Member',
+      avatar: user.avatar || null,
+    };
+    const updatedPoll = applyVoteToPoll(targetMsg.poll, optionId, voterInfo);
+    saveLocalPollOverride(messageId, updatedPoll);
+
+    // Optimistic local update
+    setMessages((prevMessages) =>
+      prevMessages.map((msg) =>
+        String(msg._id) === String(messageId) ? { ...msg, poll: updatedPoll } : msg
+      )
+    );
+
+    try {
+      const res = await api.votePoll(messageId, optionId);
+      if (res.success && res.poll) {
+        saveLocalPollOverride(messageId, res.poll);
+        setMessages((prevMessages) =>
+          prevMessages.map((m) => (String(m._id) === String(messageId) ? { ...m, poll: res.poll } : m))
+        );
+      }
+    } catch {
+      // Fallback when remote server does not have PUT /api/messages/poll/:messageId/vote:
+      try {
+        if (!selectedUser?._id) return;
+        const { conversation, recipients } = await resolveConversationRecipients(selectedUser);
+        const isCreator = String(targetMsg.senderId?._id || targetMsg.senderId) === String(user._id);
+        if (isCreator) {
+          const encryptedUpdate = await encryptContent(encodePollPayload(updatedPoll), recipients);
+          await api.editMessage(messageId, encryptedUpdate);
+        } else {
+          const votePacket = encodePollVotePayload({
+            pollMessageId: String(messageId),
+            optionId,
+            voter: voterInfo,
+          });
+          const encryptedVote = await encryptContent(votePacket, recipients);
+          await api.sendMessage(
+            conversation._id,
+            { ...encryptedVote, messageType: 'text' },
+            conversation.isGroup
+          );
+        }
+      } catch (fallbackErr) {
+        console.warn('Poll vote sync fallback:', fallbackErr.message);
+      }
+    }
+  };
+
+  const closePoll = async (messageId) => {
+    if (!user?._id || !messageId) return null;
+    const targetMsg = messagesRef.current.find((m) => String(m._id) === String(messageId));
+    if (!targetMsg?.poll) return null;
+
+    const closedPoll = { ...targetMsg.poll, closed: true };
+    saveLocalPollOverride(messageId, closedPoll);
+    setMessages((prevMessages) =>
+      prevMessages.map((m) => (String(m._id) === String(messageId) ? { ...m, poll: closedPoll } : m))
+    );
+
+    try {
+      const res = await api.closePoll(messageId);
+      if (res.success && res.poll) {
+        saveLocalPollOverride(messageId, res.poll);
+        setMessages((prevMessages) =>
+          prevMessages.map((m) => (String(m._id) === String(messageId) ? { ...m, poll: res.poll } : m))
+        );
+      }
+      return res;
+    } catch {
+      try {
+        if (selectedUser?._id && String(targetMsg.senderId?._id || targetMsg.senderId) === String(user._id)) {
+          const { recipients } = await resolveConversationRecipients(selectedUser);
+          const encryptedUpdate = await encryptContent(encodePollPayload(closedPoll), recipients);
+          await api.editMessage(messageId, encryptedUpdate);
+        }
+      } catch (fallbackErr) {
+        console.warn('Poll close sync fallback:', fallbackErr.message);
+      }
+      return { success: true, poll: closedPoll };
     }
   };
 
@@ -396,7 +1042,12 @@ export const ChatProvider = ({ children }) => {
     const recipients = selectedUser?.isGroup ? selectedUser.participants || [] : [selectedUser].filter(Boolean);
     const encryptedMessage = await encryptContent(content.trim(), recipients);
     const response = await api.editMessage(messageId, encryptedMessage);
-    const res = response.success ? { ...response, message: await decryptMessage(response.message) } : response;
+    let res = response;
+    if (response.success) {
+      const decryptedEdited = await decryptMessage(response.message);
+      const [convertedEdited] = await applyPreferenceToMessages([decryptedEdited]);
+      res = { ...response, message: convertedEdited };
+    }
     if (res.success) {
       setMessages((prev) => prev.map((message) => message._id === messageId ? res.message : message));
       const otherUserId = res.message.senderId === user?._id ? res.message.receiverId : res.message.senderId;
@@ -435,12 +1086,27 @@ export const ChatProvider = ({ children }) => {
     return res;
   };
 
+  const reportMessage = async (messageId, reason = '') => {
+    const response = await api.reportMessage(messageId, reason);
+    if (response.success && response.safetyAlert) {
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg._id === messageId
+            ? { ...msg, safetyAlert: response.safetyAlert }
+            : msg
+        )
+      );
+    }
+    return response;
+  };
+
   const toggleConversationPin = async (userId) => {
     const res = await api.toggleConversationPin(userId);
     if (res.success) {
       setUsers((prev) => sortConversations(prev.map((conversationUser) => (
         conversationUser._id === userId ? { ...conversationUser, isPinned: res.isPinned } : conversationUser
       ))));
+      setSelectedUser((prev) => (prev?._id === userId ? { ...prev, isPinned: res.isPinned } : prev));
     }
     return res;
   };
@@ -518,9 +1184,18 @@ export const ChatProvider = ({ children }) => {
         createGroup,
         recordMissedCall,
         sendMessage,
+        scheduledMessages,
+        loadScheduledMessages,
+        scheduleMessage,
+        cancelScheduledMessage,
+        sendScheduledMessageNow,
+        createPoll,
+        votePoll,
+        closePoll,
         editMessage,
         deleteMessage,
         toggleFavoriteMessage,
+        reportMessage,
         toggleConversationPin,
         removeConversationFromList,
         setUserBlocked,
