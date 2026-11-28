@@ -1,20 +1,24 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+dotenv.config();
+dotenv.config({ path: path.join(__dirname, '../.env') });
+
 import { app, server } from './socket/socket.js';
 import { connectDB } from './config/db.js';
-
 
 import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
 import messageRoutes from './routes/message.routes.js';
 import aiRoutes from './routes/ai.routes.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { startScheduledMessageWorker } from './services/scheduledMessage.service.js';
 
 const PORT = process.env.PORT || 5000;
 const allowedOrigins = [
@@ -89,6 +93,7 @@ export default app;
 // Start Server
 const startServer = async () => {
   await connectDB();
+  startScheduledMessageWorker();
 
   server.listen(PORT, () => {
     console.log(`\x1b[35m✨ Server running on http://localhost:${PORT}\x1b[0m`);

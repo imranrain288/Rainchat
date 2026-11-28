@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "seed": "node src/seed.js"
+    "seed": "node src/seed.js",
+    "test": "node --test src/services/transliteration/transliteration.test.js src/services/scheduledMessage.test.js src/services/poll.test.js src/services/smartReply.test.js src/services/spamFilter.test.js"
   },
   "keywords": [
     "mern",

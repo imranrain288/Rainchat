@@ -1,6 +1,9 @@
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
 
+const getJwtSecret = () =>
+  process.env.JWT_SECRET || 'super_secret_jwt_key_mern_messaging_2026_xyz!@#';
+
 export const protectRoute = async (req, res, next) => {
   try {
     let token = null;
@@ -18,7 +21,7 @@ export const protectRoute = async (req, res, next) => {
       });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'super_secret_jwt_key_mern_messaging_2026_xyz!@#');
+    const decoded = jwt.verify(token, getJwtSecret());
 
     const user = await User.findById(decoded.id).select('-password -blockedUsers');
     if (!user) {

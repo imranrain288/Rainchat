@@ -3,6 +3,8 @@ import { Conversation } from '../models/Conversation.js';
 import { getUserRoom, isUserOnline, io } from '../socket/socket.js';
 import { User } from '../models/User.js';
 import { sendOfflineMessageEmail } from '../services/email.service.js';
+import { applyMessageTransliteration, convert, convertAsync } from '../services/transliteration/index.js';
+import { analyzeMessageContent } from '../services/spamFilter.service.js';
 
 const emitToMessageParticipants = (message, event, payload) => {
   [message.senderId, message.receiverId].filter(Boolean).forEach((participantId) => {
@@ -45,7 +47,10 @@ export const getMessages = async (req, res) => {
         { senderId: myId, receiverId: userToChatId },
         { senderId: userToChatId, receiverId: myId },
       ],
-    }).populate('replyTo', 'content senderId messageType encryption callType').sort({ createdAt: 1 });
+    })
+      .populate('replyTo', 'content senderId messageType encryption callType')
+      .populate('poll.options.voters', 'fullName avatar')
+      .sort({ createdAt: 1 });
 
     // Mark unread messages sent by userToChatId as read
     const updateResult = await Message.updateMany(
@@ -68,9 +73,10 @@ export const getMessages = async (req, res) => {
       }
     }
 
+    const readerPref = req.user.displayPreference || 'original';
     return res.status(200).json({
       success: true,
-      messages,
+      messages: messages.map((m) => applyMessageTransliteration(m, readerPref)),
     });
   } catch (error) {
     console.error('Error in getMessages:', error);
@@ -88,8 +94,13 @@ export const getGroupMessages = async (req, res) => {
     if (!conversation) return res.status(404).json({ success: false, message: 'Group not found.' });
     const messages = await Message.find({ conversationId: conversation._id })
       .populate('replyTo', 'content senderId messageType attachmentName encryption callType')
+      .populate('poll.options.voters', 'fullName avatar')
       .sort({ createdAt: 1 });
-    return res.status(200).json({ success: true, messages });
+    const readerPref = req.user.displayPreference || 'original';
+    return res.status(200).json({
+      success: true,
+      messages: messages.map((m) => applyMessageTransliteration(m, readerPref)),
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Failed to retrieve group messages.' });
   }
@@ -104,7 +115,7 @@ export const sendGroupMessage = async (req, res) => {
     if (!['text', 'image', 'document', 'audio', 'emoji'].includes(messageType)) {
       return res.status(400).json({ success: false, message: 'Unsupported or invalid attachment.' });
     }
-    if (!hasValidEncryption(content, encryption, conversation.participants)) {
+    if (encryption && !hasValidEncryption(content, encryption, conversation.participants)) {
       return res.status(400).json({ success: false, message: 'The encrypted message is invalid or missing a group member key.' });
     }
     let replyMessage = null;
@@ -112,6 +123,15 @@ export const sendGroupMessage = async (req, res) => {
       replyMessage = await Message.findOne({ _id: replyTo, conversationId: conversation._id });
       if (!replyMessage) return res.status(400).json({ success: false, message: 'The reply target is not in this group.' });
     }
+    const safetyEvaluation = (!encryption && messageType === 'text') ? analyzeMessageContent(content.trim()) : null;
+    const safetyAlert = safetyEvaluation?.isHarmful ? {
+      isFlagged: true,
+      category: safetyEvaluation.category,
+      severity: safetyEvaluation.severity,
+      reason: safetyEvaluation.reason,
+      label: safetyEvaluation.label,
+    } : undefined;
+
     const newMessage = await Message.create({
       senderId: req.user._id,
       conversationId: conversation._id,
@@ -120,19 +140,30 @@ export const sendGroupMessage = async (req, res) => {
       encryption,
       attachmentName: messageType === 'document' ? String(attachmentName || 'Document').slice(0, 255) : undefined,
       replyTo: replyMessage?._id || null,
+      safetyAlert,
     });
     if (replyMessage) await newMessage.populate('replyTo', 'content senderId messageType attachmentName encryption callType');
     conversation.lastMessage = newMessage._id;
     conversation.hiddenFor = [];
     await conversation.save();
-    const sender = await User.findById(req.user._id).select('fullName avatar');
+    const [sender, groupMembers] = await Promise.all([
+      User.findById(req.user._id).select('fullName avatar displayPreference'),
+      User.find({ _id: { $in: conversation.participants } }).select('_id displayPreference'),
+    ]);
+    const prefMap = new Map(groupMembers.map((u) => [u._id.toString(), u.displayPreference || 'original']));
     const messagePayload = { ...newMessage.toObject(), senderName: sender.fullName, senderAvatar: sender.avatar };
     conversation.participants.forEach((participantId) => {
       if (participantId.equals(req.user._id)) return;
       const socketId = getUserRoom(participantId);
-      if (socketId) io.to(socketId).emit('newMessage', messagePayload);
+      const participantPref = prefMap.get(participantId.toString()) || 'original';
+      if (socketId) {
+        io.to(socketId).emit('newMessage', applyMessageTransliteration(messagePayload, participantPref));
+      }
     });
-    return res.status(201).json({ success: true, message: messagePayload });
+    return res.status(201).json({
+      success: true,
+      message: applyMessageTransliteration(messagePayload, req.user.displayPreference || 'original'),
+    });
   } catch (error) {
     console.error('Error sending group message:', error);
     return res.status(500).json({ success: false, message: 'Failed to send group message.' });
@@ -147,7 +178,11 @@ export const getFavoriteMessages = async (req, res) => {
       .populate('replyTo', 'content senderId messageType encryption callType')
       .sort({ updatedAt: -1 });
 
-    return res.status(200).json({ success: true, messages });
+    const readerPref = req.user.displayPreference || 'original';
+    return res.status(200).json({
+      success: true,
+      messages: messages.map((m) => applyMessageTransliteration(m, readerPref)),
+    });
   } catch (error) {
     console.error('Error in getFavoriteMessages:', error);
     return res.status(500).json({ success: false, message: 'Failed to retrieve favorites.' });
@@ -163,8 +198,8 @@ export const sendMessage = async (req, res) => {
     const senderId = req.user._id;
 
     const [sender, receiver] = await Promise.all([
-      User.findById(senderId).select('blockedUsers fullName'),
-      User.findById(receiverId).select('email fullName blockedUsers'),
+      User.findById(senderId).select('blockedUsers fullName displayPreference'),
+      User.findById(receiverId).select('email fullName blockedUsers displayPreference'),
     ]);
     if (!receiver) {
       return res.status(404).json({ success: false, message: 'User not found.' });
@@ -187,7 +222,7 @@ export const sendMessage = async (req, res) => {
     if (messageType === 'call' && !['audio', 'video'].includes(callType)) {
       return res.status(400).json({ success: false, message: 'Choose an audio or video call type.' });
     }
-    if (!hasValidEncryption(content, encryption, [senderId, receiverId])) {
+    if (encryption && !hasValidEncryption(content, encryption, [senderId, receiverId])) {
       return res.status(400).json({ success: false, message: 'The encrypted message is invalid or missing a participant key.' });
     }
 
@@ -216,6 +251,15 @@ export const sendMessage = async (req, res) => {
     conversation.hiddenFor.pull(senderId);
     conversation.hiddenFor.pull(receiverId);
 
+    const safetyEvaluation = (!encryption && messageType === 'text') ? analyzeMessageContent(content.trim()) : null;
+    const safetyAlert = safetyEvaluation?.isHarmful ? {
+      isFlagged: true,
+      category: safetyEvaluation.category,
+      severity: safetyEvaluation.severity,
+      reason: safetyEvaluation.reason,
+      label: safetyEvaluation.label,
+    } : undefined;
+
     const newMessage = new Message({
       senderId,
       receiverId,
@@ -226,6 +270,7 @@ export const sendMessage = async (req, res) => {
       attachmentName: messageType === 'document' ? String(attachmentName || 'Document').slice(0, 255) : undefined,
       replyTo: replyMessage?._id || null,
       read: false,
+      safetyAlert,
     });
 
     if (newMessage) {
@@ -236,19 +281,22 @@ export const sendMessage = async (req, res) => {
     await Promise.all([conversation.save(), newMessage.save()]);
     if (replyMessage) await newMessage.populate('replyTo', 'content senderId messageType encryption callType');
 
-    // Real-time notification via Socket.io
+    // Real-time notification via Socket.io (converted to receiver's displayPreference)
     const receiverRoom = getUserRoom(receiverId);
     if (receiverRoom) {
-      io.to(receiverRoom).emit('newMessage', newMessage);
+      io.to(receiverRoom).emit(
+        'newMessage',
+        applyMessageTransliteration(newMessage, receiver.displayPreference || 'original')
+      );
     }
 
     // Send email notification if receiver is offline
     if (!isUserOnline(receiverId)) {
       const emailText = messageType === 'image' ? 'You received a photo.'
         : messageType === 'audio' ? 'You received a voice message.'
-        : messageType === 'document' ? 'You received a document.'
-        : messageType === 'call' ? 'You received a missed call.'
-        : (content && !encryption ? content.slice(0, 100) : 'You received a message.');
+          : messageType === 'document' ? 'You received a document.'
+            : messageType === 'call' ? 'You received a missed call.'
+              : (content && !encryption ? content.slice(0, 100) : 'You received a message.');
 
       sendOfflineMessageEmail({ recipient: receiver, senderName: sender.fullName, message: emailText })
         .catch((error) => console.error('Failed to send offline message email:', error.message));
@@ -256,7 +304,7 @@ export const sendMessage = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: newMessage,
+      message: applyMessageTransliteration(newMessage, req.user.displayPreference || 'original'),
     });
   } catch (error) {
     console.error('Error in sendMessage:', error);
@@ -264,6 +312,61 @@ export const sendMessage = async (req, res) => {
       success: false,
       message: 'Failed to send message.',
       error: error.message,
+    });
+  }
+};
+
+// @desc Transliterate or translate one or more message texts for the reader's preference or target language
+// @route POST /api/messages/transliterate
+export const transliterateMessages = async (req, res) => {
+  try {
+    const preference = req.body.targetPreference || req.user?.displayPreference || 'original';
+    if (Array.isArray(req.body.items)) {
+      const slice = req.body.items.slice(0, 250);
+      const useAsync =
+        ['english', 'nepali', 'hindi'].includes(String(preference).toLowerCase()) &&
+        slice.length <= 100;
+
+      const results = await Promise.all(
+        slice.map(async (item) => {
+          const text = typeof item?.text === 'string' ? item.text : '';
+          const converted = useAsync
+            ? await convertAsync(text, preference)
+            : convert(text, preference);
+          return {
+            id: item?.id,
+            originalContent: text,
+            content: converted.text,
+            isTransliterated: converted.isConverted,
+            appliedPreference: converted.targetPreference,
+          };
+        })
+      );
+      return res.status(200).json({
+        success: true,
+        targetPreference: preference,
+        results,
+      });
+    }
+
+    const text = typeof req.body.text === 'string' ? req.body.text : '';
+    const converted = await convertAsync(text, preference);
+    return res.status(200).json({
+      success: true,
+      targetPreference: preference,
+      translatedText: converted.text,
+      result: {
+        originalContent: text,
+        content: converted.text,
+        isTransliterated: converted.isConverted,
+        appliedPreference: converted.targetPreference,
+      },
+    });
+  } catch (error) {
+    console.error('Error in transliterateMessages:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to transliterate messages.',
     });
   }
 };
@@ -626,3 +729,34 @@ export const toggleFavoriteMessage = async (req, res) => {
     });
   }
 };
+
+export const reportMessage = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body || {};
+    const message = await Message.findById(id);
+    if (!message) return res.status(404).json({ success: false, message: 'Message not found.' });
+
+    message.safetyAlert = {
+      isFlagged: true,
+      category: message.safetyAlert?.category && message.safetyAlert.category !== 'none' ? message.safetyAlert.category : 'abuse',
+      severity: 'high',
+      reason: reason || 'Reported by user as harmful, abusive, or spam.',
+      label: 'Reported Content',
+      reportedBy: Array.from(new Set([...(message.safetyAlert?.reportedBy || []), req.user._id])),
+    };
+
+    await message.save();
+    emitToMessageParticipants(message, 'messageUpdated', message);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Message reported successfully.',
+      safetyAlert: message.safetyAlert,
+    });
+  } catch (error) {
+    console.error('Error reporting message:', error);
+    return res.status(500).json({ success: false, message: 'Could not report message.' });
+  }
+};
+

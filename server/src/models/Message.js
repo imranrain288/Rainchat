@@ -27,12 +27,38 @@ const messageSchema = new mongoose.Schema(
         },
         messageType: {
             type: String,
-            enum: ['text', 'image', 'document', 'audio', 'call', 'deleted', 'emoji'],
+            enum: ['text', 'image', 'document', 'audio', 'call', 'deleted', 'emoji', 'poll'],
             default: 'text',
         },
         callType: {
             type: String,
             enum: ['audio', 'video'],
+        },
+        poll: {
+            question: {
+                type: String,
+                trim: true,
+            },
+            options: [
+                {
+                    id: { type: String, required: true },
+                    text: { type: String, required: true, trim: true },
+                    voters: [
+                        {
+                            type: mongoose.Schema.Types.ObjectId,
+                            ref: 'User',
+                        },
+                    ],
+                },
+            ],
+            allowMultipleAnswers: {
+                type: Boolean,
+                default: false,
+            },
+            closed: {
+                type: Boolean,
+                default: false,
+            },
         },
         encryption: {
             version: Number,
@@ -67,6 +93,34 @@ const messageSchema = new mongoose.Schema(
         readAt: {
             type: Date,
             default: null,
+        },
+        safetyAlert: {
+            isFlagged: {
+                type: Boolean,
+                default: false,
+            },
+            category: {
+                type: String,
+                enum: ['none', 'spam', 'phishing', 'scam', 'abuse'],
+                default: 'none',
+            },
+            severity: {
+                type: String,
+                enum: ['none', 'low', 'medium', 'high'],
+                default: 'none',
+            },
+            reason: {
+                type: String,
+                default: '',
+            },
+            label: {
+                type: String,
+                default: '',
+            },
+            reportedBy: [{
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'User',
+            }],
         },
     },
     { timestamps: true }

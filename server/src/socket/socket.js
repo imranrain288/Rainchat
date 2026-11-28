@@ -69,12 +69,16 @@ io.on('connection', (socket) => {
   const relayCallSignal = async (eventName, payload = {}) => {
     const recipientRoom = getUserRoom(payload.to);
     if (!socket.data.userId || !recipientRoom) {
-      if (socket.data.userId && payload.callId) socket.emit('call:unavailable', { callId: payload.callId });
+      if (socket.data.userId && payload.callId && !payload.isGroup) {
+        socket.emit('call:unavailable', { callId: payload.callId });
+      }
       return;
     }
     const recipientSockets = await io.in(recipientRoom).fetchSockets();
     if (!recipientSockets.length) {
-      if (payload.callId) socket.emit('call:unavailable', { callId: payload.callId });
+      if (payload.callId && !payload.isGroup) {
+        socket.emit('call:unavailable', { callId: payload.callId });
+      }
       return;
     }
     const { to, ...signal } = payload;

@@ -53,34 +53,44 @@ export const getUsersForSidebar = async (req, res) => {
     const usersWithConversationMeta = await Promise.all(
       registeredUsers.map(async (user) => {
         const conversation = conversationsByUserId.get(user._id.toString());
-        if (conversation?.hiddenFor.some((hiddenUserId) => hiddenUserId.equals(loggedInUserId))) {
-          return null;
-        }
+        const isHidden = Boolean(conversation?.hiddenFor?.some((hiddenUserId) => hiddenUserId.equals(loggedInUserId)));
 
-        // Find latest message between logged-in user and this user
-        const lastMessage = await Message.findOne({
-          $or: [
-            { senderId: loggedInUserId, receiverId: user._id },
-            { senderId: user._id, receiverId: loggedInUserId },
-          ],
-        }).sort({ createdAt: -1 });
+        // Find latest message between logged-in user and this user (unless hidden from active history)
+        const lastMessage = isHidden
+          ? null
+          : await Message.findOne({
+            $or: [
+              { senderId: loggedInUserId, receiverId: user._id },
+              { senderId: user._id, receiverId: loggedInUserId },
+            ],
+          }).sort({ createdAt: -1 });
 
         // Count unread messages sent by this user to the logged-in user
-        const unreadCount = await Message.countDocuments({
-          senderId: user._id,
-          receiverId: loggedInUserId,
-          read: false,
-        });
+        const unreadCount = isHidden
+          ? 0
+          : await Message.countDocuments({
+            senderId: user._id,
+            receiverId: loggedInUserId,
+            read: false,
+          });
 
         const userData = user.toObject();
-        const hasBlockedMe = userData.blockedUsers.some((blockedUserId) => blockedUserId.equals(loggedInUserId));
+        const userBlockedList = Array.isArray(userData.blockedUsers) ? userData.blockedUsers : [];
+        const hasBlockedMe = userBlockedList.some((blockedUserId) =>
+          blockedUserId?.equals ? blockedUserId.equals(loggedInUserId) : blockedUserId?.toString() === loggedInUserId.toString()
+        );
         delete userData.blockedUsers;
+
+        const myBlockedList = Array.isArray(currentUser?.blockedUsers) ? currentUser.blockedUsers : [];
+        const isBlockedByMe = myBlockedList.some((blockedUserId) =>
+          blockedUserId?.equals ? blockedUserId.equals(user._id) : blockedUserId?.toString() === user._id.toString()
+        );
 
         return {
           ...userData,
-          isBlockedByMe: currentUser.blockedUsers.some((blockedUserId) => blockedUserId.equals(user._id)),
+          isBlockedByMe,
           hasBlockedMe,
-          isPinned: Boolean(conversation?.pinnedBy.some((pinnedUserId) => pinnedUserId.equals(loggedInUserId))),
+          isPinned: Boolean(conversation?.pinnedBy?.some((pinnedUserId) => pinnedUserId.equals(loggedInUserId))),
           lastMessage: lastMessage
             ? {
               _id: lastMessage._id,
@@ -101,7 +111,7 @@ export const getUsersForSidebar = async (req, res) => {
 
     const visibleUsers = usersWithConversationMeta.filter(Boolean);
     const groupEntries = await Promise.all(groupConversations
-      .filter((conversation) => !conversation.hiddenFor.some((hiddenUserId) => hiddenUserId.equals(loggedInUserId)))
+      .filter((conversation) => !conversation.hiddenFor?.some((hiddenUserId) => hiddenUserId.equals(loggedInUserId)))
       .map(async (conversation) => {
         const [group, lastMessage] = await Promise.all([
           Conversation.findById(conversation._id).populate('participants', 'fullName username avatar encryptionPublicKey'),
