@@ -2,8 +2,62 @@ export const MAX_STORY_VIDEO_SECONDS = 20;
 export const DEFAULT_STORY_IMAGE_SECONDS = 5;
 export const MAX_STORY_CAPTION_LENGTH = 200;
 export const MAX_STORY_OVERLAY_TEXT_LENGTH = 140;
+export const MAX_STORY_COMMENT_LENGTH = 300;
+export const STORY_REACTION_TYPES = ['heart', 'thumb', 'laughing', 'care'];
 export const MAX_STORY_MEDIA_URL_LENGTH = 14_500_000; // ~10.8 MB binary file encoded as base64
 export const MAX_STORY_AUDIO_URL_LENGTH = 7_000_000; // ~5 MB audio file encoded as base64
+
+export const validateStoryReactionType = (type) => {
+  if (typeof type !== 'string' || !STORY_REACTION_TYPES.includes(type)) {
+    return {
+      valid: false,
+      message: 'Reaction must be one of: heart, thumb, laughing, or care.',
+    };
+  }
+  return { valid: true, type };
+};
+
+export const validateStoryCommentText = (text) => {
+  if (typeof text !== 'string' || !text.trim()) {
+    return { valid: false, message: 'Comment cannot be empty.' };
+  }
+  const trimmed = text.trim();
+  if (trimmed.length > MAX_STORY_COMMENT_LENGTH) {
+    return {
+      valid: false,
+      message: `Comment must be ${MAX_STORY_COMMENT_LENGTH} characters or fewer.`,
+    };
+  }
+  return { valid: true, text: trimmed };
+};
+
+export const summarizeStoryReactions = (rawReactions = [], currentUserId = '') => {
+  const meId = String(currentUserId || '');
+  const counts = { heart: 0, thumb: 0, laughing: 0, care: 0, total: 0 };
+  let myReaction = null;
+
+  const reactions = (Array.isArray(rawReactions) ? rawReactions : [])
+    .filter((r) => r && STORY_REACTION_TYPES.includes(r.type))
+    .map((r) => {
+      const u = r.userId && typeof r.userId === 'object' ? r.userId : null;
+      const uid = String(u?._id || r.userId || '');
+      counts[r.type] += 1;
+      counts.total += 1;
+      if (uid && uid === meId) {
+        myReaction = r.type;
+      }
+      return {
+        userId: uid,
+        fullName: u?.fullName || 'User',
+        username: u?.username || '',
+        avatar: u?.avatar || '',
+        type: r.type,
+        reactedAt: r.reactedAt,
+      };
+    });
+
+  return { reactions, reactionCounts: counts, myReaction };
+};
 
 const IMAGE_DATA_URL_REGEX = /^data:image\/(jpeg|jpg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
 const VIDEO_DATA_URL_REGEX = /^data:video\/(mp4|webm|quicktime|ogg)(?:;[a-z0-9=.,\s-]+)?;base64,[A-Za-z0-9+/=]+$/i;
@@ -180,6 +234,24 @@ export const formatStoryForViewer = (storyDoc, currentUserId) => {
         .sort((a, b) => new Date(b.viewedAt || 0) - new Date(a.viewedAt || 0))
     : [];
 
+  const { reactions, reactionCounts, myReaction } = summarizeStoryReactions(
+    story.reactions,
+    meId
+  );
+
+  const comments = (Array.isArray(story.comments) ? story.comments : []).map((c) => {
+    const u = c.userId && typeof c.userId === 'object' ? c.userId : null;
+    return {
+      _id: String(c._id || ''),
+      userId: String(u?._id || c.userId || ''),
+      fullName: u?.fullName || 'User',
+      username: u?.username || '',
+      avatar: u?.avatar || '',
+      text: c.text || '',
+      createdAt: c.createdAt,
+    };
+  });
+
   return {
     _id: String(story._id),
     userId: ownerId,
@@ -194,6 +266,11 @@ export const formatStoryForViewer = (storyDoc, currentUserId) => {
     viewedByMe,
     viewCount: rawViewers.length,
     viewers,
+    reactions,
+    reactionCounts,
+    myReaction,
+    comments,
+    commentCount: comments.length,
   };
 };
 

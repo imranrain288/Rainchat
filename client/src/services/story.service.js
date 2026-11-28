@@ -4,6 +4,33 @@ export const DEFAULT_STORY_IMAGE_WITH_MUSIC_SECONDS = 12;
 export const MAX_STORY_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_STORY_VIDEO_BYTES = 10 * 1024 * 1024;
 export const MAX_STORY_AUDIO_BYTES = 5 * 1024 * 1024;
+export const MAX_STORY_COMMENT_LENGTH = 300;
+
+export const STORY_REACTIONS = [
+  { type: 'heart', emoji: '❤️', label: 'Heart' },
+  { type: 'thumb', emoji: '👍', label: 'Thumb' },
+  { type: 'laughing', emoji: '😂', label: 'Laughing' },
+  { type: 'care', emoji: '🤗', label: 'Care' },
+];
+
+export const getReactionMeta = (type) =>
+  STORY_REACTIONS.find((item) => item.type === type) || null;
+
+export const computeReactionSummary = (reactions = [], currentUserId = '') => {
+  const meId = String(currentUserId || '');
+  const counts = { heart: 0, thumb: 0, laughing: 0, care: 0, total: 0 };
+  let myReaction = null;
+
+  for (const r of Array.isArray(reactions) ? reactions : []) {
+    if (!r || !Object.prototype.hasOwnProperty.call(counts, r.type)) continue;
+    counts[r.type] += 1;
+    counts.total += 1;
+    if (String(r.userId || '') === meId) {
+      myReaction = r.type;
+    }
+  }
+  return { reactionCounts: counts, myReaction };
+};
 
 export const ALLOWED_STORY_IMAGE_TYPES = [
   'image/jpeg',
@@ -458,4 +485,130 @@ export const deleteStoryResilient = async (apiClient, storyId) => {
     }
     throw err;
   }
+};
+
+const getLocalStoryById = async (storyId) => {
+  const all = await loadLocalStories();
+  return all.find((s) => String(s._id) === String(storyId)) || null;
+};
+
+export const reactToStoryResilient = async (apiClient, storyId, reactionType, currentUser, currentReactions = []) => {
+  const isLocal = String(storyId).startsWith('local-story-');
+  if (!isLocal) {
+    try {
+      const res = await apiClient.reactToStory(storyId, reactionType);
+      if (res?.success) {
+        return {
+          storyId: String(storyId),
+          reactions: res.reactions || [],
+          reactionCounts: res.reactionCounts || { heart: 0, thumb: 0, laughing: 0, care: 0, total: 0 },
+          myReaction: res.myReaction || null,
+        };
+      }
+    } catch (err) {
+      if (!isNetworkOrMissingRouteError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  // Local fallback toggle
+  const meId = String(currentUser?._id || 'me');
+  const existing = (await getLocalStoryById(storyId)) || null;
+  const list = [...(existing?.reactions || currentReactions || [])];
+  const idx = list.findIndex((r) => String(r.userId) === meId);
+  if (idx >= 0) {
+    if (list[idx].type === reactionType) {
+      list.splice(idx, 1);
+    } else {
+      list[idx] = { ...list[idx], type: reactionType, reactedAt: new Date().toISOString() };
+    }
+  } else {
+    list.push({
+      userId: meId,
+      fullName: currentUser?.fullName || 'You',
+      username: currentUser?.username || '',
+      avatar: currentUser?.avatar || '',
+      type: reactionType,
+      reactedAt: new Date().toISOString(),
+    });
+  }
+
+  const { reactionCounts, myReaction } = computeReactionSummary(list, meId);
+  if (existing) {
+    await saveLocalStory({ ...existing, reactions: list, reactionCounts, myReaction });
+  }
+  return { storyId: String(storyId), reactions: list, reactionCounts, myReaction };
+};
+
+export const addStoryCommentResilient = async (apiClient, storyId, text, currentUser) => {
+  const cleanText = String(text || '').trim().slice(0, MAX_STORY_COMMENT_LENGTH);
+  if (!cleanText) {
+    throw new Error('Comment cannot be empty.');
+  }
+
+  const isLocal = String(storyId).startsWith('local-story-');
+  if (!isLocal) {
+    try {
+      const res = await apiClient.addStoryComment(storyId, cleanText);
+      if (res?.success && res.comment) {
+        return {
+          storyId: String(storyId),
+          comment: res.comment,
+          commentCount: res.commentCount,
+        };
+      }
+    } catch (err) {
+      if (!isNetworkOrMissingRouteError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  const newComment = {
+    _id: `local-comment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    userId: String(currentUser?._id || 'me'),
+    fullName: currentUser?.fullName || 'You',
+    username: currentUser?.username || '',
+    avatar: currentUser?.avatar || '',
+    text: cleanText,
+    createdAt: new Date().toISOString(),
+  };
+
+  const existing = await getLocalStoryById(storyId);
+  const nextComments = [...(existing?.comments || []), newComment];
+  if (existing) {
+    await saveLocalStory({ ...existing, comments: nextComments, commentCount: nextComments.length });
+  }
+  return {
+    storyId: String(storyId),
+    comment: newComment,
+    commentCount: nextComments.length,
+  };
+};
+
+export const deleteStoryCommentResilient = async (apiClient, storyId, commentId) => {
+  const isLocal =
+    String(storyId).startsWith('local-story-') || String(commentId).startsWith('local-comment-');
+  if (!isLocal) {
+    try {
+      const res = await apiClient.deleteStoryComment(storyId, commentId);
+      if (res?.success) {
+        return res;
+      }
+    } catch (err) {
+      if (!isNetworkOrMissingRouteError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  const existing = await getLocalStoryById(storyId);
+  if (existing) {
+    const nextComments = (existing.comments || []).filter(
+      (c) => String(c._id) !== String(commentId)
+    );
+    await saveLocalStory({ ...existing, comments: nextComments, commentCount: nextComments.length });
+  }
+  return { success: true, storyId: String(storyId), commentId: String(commentId) };
 };

@@ -57,10 +57,16 @@ export const getUsersForSidebar = async (req, res) => {
     });
 
     // Enhance each registered user with their conversation context with the logged-in user
+    const hasSearchQuery = Boolean(search && search.trim());
     const usersWithConversationMeta = await Promise.all(
       registeredUsers.map(async (user) => {
         const conversation = conversationsByUserId.get(user._id.toString());
         const isHidden = Boolean(conversation?.hiddenFor?.some((hiddenUserId) => hiddenUserId.equals(loggedInUserId)));
+
+        // Keep removed chats hidden from the main conversation list unless the user explicitly searches for them
+        if (isHidden && !hasSearchQuery) {
+          return null;
+        }
 
         // Find latest message between logged-in user and this user (unless hidden from active history)
         const lastMessage = isHidden

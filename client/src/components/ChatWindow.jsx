@@ -663,6 +663,7 @@ export const ChatWindow = ({ onBackToSidebar }) => {
     try {
       setActionError('');
       await deleteConversationHistory(selectedUser._id);
+      onBackToSidebar?.();
     } catch (error) {
       setActionError(error.message || 'Could not delete this chat history.');
     }

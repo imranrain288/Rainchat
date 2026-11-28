@@ -382,7 +382,10 @@ export const deleteAccount = async (req, res) => {
     await Message.deleteMany({ $or: [{ senderId: userId }, { receiverId: userId }] });
     await Message.updateMany({ favoritedBy: userId }, { $pull: { favoritedBy: userId } });
     await Story.deleteMany({ userId });
-    await Story.updateMany({ 'viewers.userId': userId }, { $pull: { viewers: { userId } } });
+    await Story.updateMany(
+      { $or: [{ 'viewers.userId': userId }, { 'reactions.userId': userId }, { 'comments.userId': userId }] },
+      { $pull: { viewers: { userId }, reactions: { userId }, comments: { userId } } }
+    );
     await Conversation.deleteMany({ participants: userId });
     await User.updateMany({ blockedUsers: userId }, { $pull: { blockedUsers: userId } });
     await user.deleteOne();

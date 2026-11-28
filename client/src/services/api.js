@@ -208,6 +208,23 @@ export const api = {
       method: 'POST',
     }),
 
+  reactToStory: (storyId, type) =>
+    apiRequest(`/stories/${storyId}/react`, {
+      method: 'POST',
+      body: JSON.stringify({ type }),
+    }),
+
+  addStoryComment: (storyId, text) =>
+    apiRequest(`/stories/${storyId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  deleteStoryComment: (storyId, commentId) =>
+    apiRequest(`/stories/${storyId}/comments/${commentId}`, {
+      method: 'DELETE',
+    }),
+
   deleteStory: (storyId) =>
     apiRequest(`/stories/${storyId}`, {
       method: 'DELETE',

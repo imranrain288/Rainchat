@@ -119,6 +119,50 @@ export const ChatProvider = ({ children }) => {
     [displayPreference]
   );
 
+  const getHiddenChatStorageKey = useCallback(
+    () => (user?._id ? `conversa_hidden_chats_${user._id}` : null),
+    [user?._id]
+  );
+
+  const readHiddenChatIds = useCallback(() => {
+    const key = getHiddenChatStorageKey();
+    if (!key) return [];
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }, [getHiddenChatStorageKey]);
+
+  const markChatHiddenLocally = useCallback(
+    (targetId) => {
+      const key = getHiddenChatStorageKey();
+      if (!key || !targetId) return;
+      const next = Array.from(new Set([...readHiddenChatIds(), String(targetId)]));
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [getHiddenChatStorageKey, readHiddenChatIds]
+  );
+
+  const unhideChatLocally = useCallback(
+    (targetId) => {
+      const key = getHiddenChatStorageKey();
+      if (!key || !targetId) return;
+      const next = readHiddenChatIds().filter((id) => id !== String(targetId));
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [getHiddenChatStorageKey, readHiddenChatIds]
+  );
+
   // Fetch registered users with conversation snippet
   const loadUsers = useCallback(async (search = '', { silent = false } = {}) => {
     if (!user) return;
@@ -126,14 +170,18 @@ export const ChatProvider = ({ children }) => {
       if (!silent) setLoadingUsers(true);
       const res = await api.getUsers(search);
       if (res.success) {
-        setUsers(sortConversations(res.users));
+        const hiddenIds = new Set(readHiddenChatIds());
+        const filtered = search && search.trim()
+          ? res.users
+          : res.users.filter((u) => !hiddenIds.has(String(u._id)));
+        setUsers(sortConversations(filtered));
       }
     } catch (err) {
       console.error('Failed to load registered users:', err);
     } finally {
       if (!silent) setLoadingUsers(false);
     }
-  }, [user]);
+  }, [user, readHiddenChatIds]);
 
   // Initial fetch & automatic background refresh of registered users
   useEffect(() => {
@@ -338,6 +386,10 @@ export const ChatProvider = ({ children }) => {
         setMessages((prev) => appendMessageUnique(prev, newMsg));
       }
 
+      if (msgSenderId && msgSenderId !== myId) {
+        unhideChatLocally(msgSenderId);
+      }
+
       // Update sidebar conversation list order and snippet
       setUsers((prevUsers) => {
         const userIndex = prevUsers.findIndex(
@@ -501,13 +553,14 @@ export const ChatProvider = ({ children }) => {
     };
 
     const handleChatHistoryDeleted = ({ actorId, chatWithId }) => {
-      if (selectedUser?._id === chatWithId) setMessages([]);
-      if (actorId === user?._id) {
-        setUsers((prev) => prev.filter((conversationUser) => conversationUser._id !== chatWithId));
-        setSelectedUser((prev) => prev?._id === chatWithId ? null : prev);
+      if (String(selectedUser?._id) === String(chatWithId)) setMessages([]);
+      if (String(actorId) === String(user?._id)) {
+        markChatHiddenLocally(chatWithId);
+        setUsers((prev) => prev.filter((conversationUser) => String(conversationUser._id) !== String(chatWithId)));
+        setSelectedUser((prev) => (String(prev?._id) === String(chatWithId) ? null : prev));
       } else {
         setUsers((prev) => prev.map((conversationUser) => (
-          conversationUser._id === chatWithId
+          String(conversationUser._id) === String(chatWithId)
             ? { ...conversationUser, lastMessage: null, unreadCount: 0 }
             : conversationUser
         )));
@@ -1151,8 +1204,9 @@ export const ChatProvider = ({ children }) => {
   const removeConversationFromList = async (userId) => {
     const res = await api.removeConversationFromList(userId);
     if (res.success) {
-      setUsers((prev) => prev.filter((conversationUser) => conversationUser._id !== userId));
-      if (selectedUser?._id === userId) {
+      markChatHiddenLocally(userId);
+      setUsers((prev) => prev.filter((conversationUser) => String(conversationUser._id) !== String(userId)));
+      if (String(selectedUser?._id) === String(userId)) {
         setSelectedUser(null);
         setMessages([]);
       }
@@ -1188,8 +1242,9 @@ export const ChatProvider = ({ children }) => {
   const deleteConversationHistory = async (userId) => {
     const res = await api.deleteConversationHistory(userId);
     if (res.success) {
-      setUsers((prev) => prev.filter((conversationUser) => conversationUser._id !== userId));
-      if (selectedUser?._id === userId) {
+      markChatHiddenLocally(userId);
+      setUsers((prev) => prev.filter((conversationUser) => String(conversationUser._id) !== String(userId)));
+      if (String(selectedUser?._id) === String(userId)) {
         setSelectedUser(null);
         setMessages([]);
       }

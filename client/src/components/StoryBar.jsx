@@ -61,16 +61,76 @@ export const StoryBar = ({ onSelectUser }) => {
       );
     };
 
+    const handleReacted = ({ storyId, reactions, reactionCounts }) => {
+      const meId = String(user?._id || '');
+      const myReaction =
+        (reactions || []).find((r) => String(r.userId) === meId)?.type || null;
+      setStoryGroups((prev) =>
+        prev.map((group) => ({
+          ...group,
+          stories: group.stories.map((st) =>
+            st._id === storyId
+              ? { ...st, reactions: reactions || [], reactionCounts, myReaction }
+              : st
+          ),
+        }))
+      );
+    };
+
+    const handleCommented = ({ storyId, comment, commentCount }) => {
+      setStoryGroups((prev) =>
+        prev.map((group) => ({
+          ...group,
+          stories: group.stories.map((st) => {
+            if (st._id !== storyId) return st;
+            const existing = st.comments || [];
+            const alreadyIn = existing.some((c) => String(c._id) === String(comment?._id));
+            const nextComments = alreadyIn ? existing : [...existing, comment];
+            return {
+              ...st,
+              comments: nextComments,
+              commentCount: typeof commentCount === 'number' ? commentCount : nextComments.length,
+            };
+          }),
+        }))
+      );
+    };
+
+    const handleCommentDeleted = ({ storyId, commentId, commentCount }) => {
+      setStoryGroups((prev) =>
+        prev.map((group) => ({
+          ...group,
+          stories: group.stories.map((st) => {
+            if (st._id !== storyId) return st;
+            const nextComments = (st.comments || []).filter(
+              (c) => String(c._id) !== String(commentId)
+            );
+            return {
+              ...st,
+              comments: nextComments,
+              commentCount: typeof commentCount === 'number' ? commentCount : nextComments.length,
+            };
+          }),
+        }))
+      );
+    };
+
     socket.on('story:created', handleRefresh);
     socket.on('story:deleted', handleRefresh);
     socket.on('story:viewed', handleViewed);
+    socket.on('story:reacted', handleReacted);
+    socket.on('story:commented', handleCommented);
+    socket.on('story:commentDeleted', handleCommentDeleted);
 
     return () => {
       socket.off('story:created', handleRefresh);
       socket.off('story:deleted', handleRefresh);
       socket.off('story:viewed', handleViewed);
+      socket.off('story:reacted', handleReacted);
+      socket.off('story:commented', handleCommented);
+      socket.off('story:commentDeleted', handleCommentDeleted);
     };
-  }, [socket, fetchStories]);
+  }, [socket, fetchStories, user?._id]);
 
   const ownGroupIndex = storyGroups.findIndex((g) => g.isOwn);
   const ownGroup = ownGroupIndex >= 0 ? storyGroups[ownGroupIndex] : null;
@@ -105,6 +165,51 @@ export const StoryBar = ({ onSelectUser }) => {
           stories: group.stories.filter((st) => st._id !== storyId),
         }))
         .filter((group) => group.stories.length > 0)
+    );
+  };
+
+  const handleStoryReactedLocal = ({ storyId, reactions, reactionCounts, myReaction }) => {
+    setStoryGroups((prev) =>
+      prev.map((group) => ({
+        ...group,
+        stories: group.stories.map((st) =>
+          st._id === storyId ? { ...st, reactions, reactionCounts, myReaction } : st
+        ),
+      }))
+    );
+  };
+
+  const handleStoryCommentedLocal = ({ storyId, comment, commentCount }) => {
+    setStoryGroups((prev) =>
+      prev.map((group) => ({
+        ...group,
+        stories: group.stories.map((st) => {
+          if (st._id !== storyId) return st;
+          const existing = st.comments || [];
+          const alreadyIn = existing.some((c) => String(c._id) === String(comment?._id));
+          const nextComments = alreadyIn ? existing : [...existing, comment];
+          return {
+            ...st,
+            comments: nextComments,
+            commentCount: typeof commentCount === 'number' ? commentCount : nextComments.length,
+          };
+        }),
+      }))
+    );
+  };
+
+  const handleStoryCommentDeletedLocal = ({ storyId, commentId }) => {
+    setStoryGroups((prev) =>
+      prev.map((group) => ({
+        ...group,
+        stories: group.stories.map((st) => {
+          if (st._id !== storyId) return st;
+          const nextComments = (st.comments || []).filter(
+            (c) => String(c._id) !== String(commentId)
+          );
+          return { ...st, comments: nextComments, commentCount: nextComments.length };
+        }),
+      }))
     );
   };
 
@@ -200,6 +305,9 @@ export const StoryBar = ({ onSelectUser }) => {
         onClose={() => setViewerGroupIndex(null)}
         onStoryViewed={handleStoryViewedLocal}
         onStoryDeleted={handleStoryDeletedLocal}
+        onStoryReacted={handleStoryReactedLocal}
+        onStoryCommented={handleStoryCommentedLocal}
+        onStoryCommentDeleted={handleStoryCommentDeletedLocal}
         onOpenAddStory={() => setIsUploadOpen(true)}
         onMessageUser={handleMessageFromStory}
       />

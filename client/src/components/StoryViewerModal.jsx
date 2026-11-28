@@ -13,13 +13,22 @@ import {
   MessageCircle,
   Plus,
   Music,
+  Heart,
+  Send,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import {
   DEFAULT_STORY_IMAGE_SECONDS,
   MAX_STORY_VIDEO_SECONDS,
+  MAX_STORY_COMMENT_LENGTH,
+  STORY_REACTIONS,
+  getReactionMeta,
   formatStoryTimeAgo,
   deleteStoryResilient,
+  reactToStoryResilient,
+  addStoryCommentResilient,
+  deleteStoryCommentResilient,
 } from '../services/story.service';
 import { startPresetMusicLoop } from '../services/storyAudio.service';
 
@@ -30,25 +39,37 @@ export const StoryViewerModal = ({
   onClose,
   onStoryViewed,
   onStoryDeleted,
+  onStoryReacted,
+  onStoryCommented,
+  onStoryCommentDeleted,
   onOpenAddStory,
   onMessageUser,
 }) => {
+  const { user: currentUser } = useAuth();
   const [groupIndex, setGroupIndex] = useState(initialGroupIndex);
   const [storyIndex, setStoryIndex] = useState(0);
   const [progress, setProgress] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [showViewers, setShowViewers] = useState(false);
+  const [showComments, setShowComments] = useState(false);
+  const [showReactionPicker, setShowReactionPicker] = useState(false);
+  const [reactionBurst, setReactionBurst] = useState('');
+  const [commentText, setCommentText] = useState('');
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentError, setCommentError] = useState('');
   const [deleting, setDeleting] = useState(false);
 
   const videoRef = useRef(null);
   const customAudioRef = useRef(null);
   const presetMusicRef = useRef(null);
   const viewedIdsRef = useRef(new Set());
+  const burstTimeoutRef = useRef(null);
 
   const currentGroup = storyGroups[groupIndex] || null;
   const currentStories = currentGroup?.stories || [];
   const currentStory = currentStories[storyIndex] || null;
+  const isSheetOpen = showViewers || showComments || showReactionPicker;
 
   const stopStoryMusic = useCallback(() => {
     if (presetMusicRef.current) {
@@ -66,6 +87,11 @@ export const StoryViewerModal = ({
   useEffect(() => {
     if (!isOpen) {
       stopStoryMusic();
+      setShowReactionPicker(false);
+      setShowComments(false);
+      setShowViewers(false);
+      setCommentText('');
+      setCommentError('');
       return;
     }
     const safeGroupIdx = Math.min(Math.max(0, initialGroupIndex), Math.max(0, storyGroups.length - 1));
@@ -76,7 +102,13 @@ export const StoryViewerModal = ({
     setProgress(0);
     setIsPaused(false);
     setShowViewers(false);
+    setShowComments(false);
+    setShowReactionPicker(false);
   }, [isOpen, initialGroupIndex, stopStoryMusic]);
+
+  useEffect(() => () => {
+    if (burstTimeoutRef.current) clearTimeout(burstTimeoutRef.current);
+  }, []);
 
   // Keep indices valid if storyGroups shrink (e.g., after delete)
   useEffect(() => {
@@ -100,6 +132,8 @@ export const StoryViewerModal = ({
 
   const goNext = useCallback(() => {
     setShowViewers(false);
+    setShowComments(false);
+    setShowReactionPicker(false);
     setProgress(0);
     if (storyIndex + 1 < currentStories.length) {
       setStoryIndex((prev) => prev + 1);
@@ -116,6 +150,8 @@ export const StoryViewerModal = ({
 
   const goPrev = useCallback(() => {
     setShowViewers(false);
+    setShowComments(false);
+    setShowReactionPicker(false);
     setProgress(0);
     if (storyIndex > 0) {
       setStoryIndex((prev) => prev - 1);
@@ -148,9 +184,18 @@ export const StoryViewerModal = ({
   useEffect(() => {
     if (!isOpen) return undefined;
     const handleKeyDown = (event) => {
+      const tag = event.target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea') {
+        if (event.key === 'Escape') {
+          setShowComments(false);
+        }
+        return;
+      }
       if (event.key === 'Escape') {
-        if (showViewers) {
+        if (showComments || showViewers || showReactionPicker) {
+          setShowComments(false);
           setShowViewers(false);
+          setShowReactionPicker(false);
         } else {
           onClose();
         }
@@ -165,17 +210,18 @@ export const StoryViewerModal = ({
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, showViewers, goNext, goPrev, onClose]);
+  }, [isOpen, showComments, showViewers, showReactionPicker, goNext, goPrev, onClose]);
 
   // Reset progress when story changes
   useEffect(() => {
     setProgress(0);
+    setCommentError('');
   }, [currentStory?._id]);
 
   // Play/stop story background music (built-in preset or custom audio clip)
   useEffect(() => {
     stopStoryMusic();
-    if (!isOpen || !currentStory?.music?.type || isPaused || showViewers) {
+    if (!isOpen || !currentStory?.music?.type || isPaused || showViewers || showComments) {
       return undefined;
     }
 
@@ -193,7 +239,7 @@ export const StoryViewerModal = ({
     return () => {
       stopStoryMusic();
     };
-  }, [isOpen, currentStory?._id, isPaused, showViewers, stopStoryMusic]);
+  }, [isOpen, currentStory?._id, isPaused, showViewers, showComments, stopStoryMusic]);
 
   // Live mute sync for running story music
   useEffect(() => {
@@ -207,7 +253,7 @@ export const StoryViewerModal = ({
 
   // Photo timer progress loop
   useEffect(() => {
-    if (!isOpen || !currentStory || currentStory.mediaType !== 'image' || isPaused || showViewers) {
+    if (!isOpen || !currentStory || currentStory.mediaType !== 'image' || isPaused || isSheetOpen) {
       return undefined;
     }
 
@@ -228,14 +274,14 @@ export const StoryViewerModal = ({
     }, tickMs);
 
     return () => clearInterval(timer);
-  }, [isOpen, currentStory?._id, currentStory?.mediaType, currentStory?.durationSeconds, isPaused, showViewers, goNext]);
+  }, [isOpen, currentStory?._id, currentStory?.mediaType, currentStory?.durationSeconds, isPaused, isSheetOpen, goNext]);
 
   // Video play/pause sync
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!isOpen || !videoEl || currentStory?.mediaType !== 'video') return;
     videoEl.muted = isMuted || Boolean(currentStory?.music?.type);
-    if (isPaused || showViewers) {
+    if (isPaused || isSheetOpen) {
       videoEl.pause();
     } else {
       videoEl.play().catch(() => {
@@ -244,7 +290,7 @@ export const StoryViewerModal = ({
         videoEl.play().catch(() => {});
       });
     }
-  }, [isOpen, currentStory?._id, currentStory?.music?.type, isPaused, showViewers, isMuted]);
+  }, [isOpen, currentStory?._id, currentStory?.music?.type, isPaused, isSheetOpen, isMuted]);
 
   if (!isOpen || !currentGroup || !currentStory) return null;
 
@@ -254,6 +300,10 @@ export const StoryViewerModal = ({
     `https://api.dicebear.com/7.x/notionists/svg?seed=${owner?.username || owner?.fullName}&backgroundColor=b6e3f4`;
 
   const hasAudio = currentStory.mediaType === 'video' || Boolean(currentStory.music?.type);
+  const myReactionMeta = getReactionMeta(currentStory.myReaction);
+  const reactionTotal = currentStory.reactionCounts?.total ?? (currentStory.reactions?.length || 0);
+  const commentList = currentStory.comments || [];
+  const commentTotal = currentStory.commentCount ?? commentList.length;
 
   const handleVideoTimeUpdate = () => {
     const videoEl = videoRef.current;
@@ -285,9 +335,63 @@ export const StoryViewerModal = ({
     }
   };
 
+  const handleSelectReaction = async (reactionType) => {
+    setShowReactionPicker(false);
+    const meta = getReactionMeta(reactionType);
+    const isRemoving = currentStory.myReaction === reactionType;
+
+    if (!isRemoving && meta) {
+      setReactionBurst(meta.emoji);
+      if (burstTimeoutRef.current) clearTimeout(burstTimeoutRef.current);
+      burstTimeoutRef.current = setTimeout(() => setReactionBurst(''), 900);
+    }
+
+    try {
+      const updated = await reactToStoryResilient(
+        api,
+        currentStory._id,
+        reactionType,
+        currentUser,
+        currentStory.reactions || []
+      );
+      onStoryReacted?.(updated);
+    } catch (err) {
+      console.error('Failed to react to story:', err);
+    }
+  };
+
+  const handleSubmitComment = async (event) => {
+    event.preventDefault();
+    const trimmed = commentText.trim();
+    if (!trimmed || commentSubmitting) return;
+
+    setCommentError('');
+    setCommentSubmitting(true);
+    try {
+      const res = await addStoryCommentResilient(api, currentStory._id, trimmed, currentUser);
+      setCommentText('');
+      onStoryCommented?.(res);
+    } catch (err) {
+      setCommentError(err.message || 'Could not post comment.');
+    } finally {
+      setCommentSubmitting(false);
+    }
+  };
+
+  const handleDeleteComment = async (commentId) => {
+    try {
+      await deleteStoryCommentResilient(api, currentStory._id, commentId);
+      onStoryCommentDeleted?.({ storyId: currentStory._id, commentId });
+    } catch (err) {
+      setCommentError(err.message || 'Could not delete comment.');
+    }
+  };
+
   const handleStageClick = (event) => {
-    if (showViewers) {
+    if (isSheetOpen) {
       setShowViewers(false);
+      setShowComments(false);
+      setShowReactionPicker(false);
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
@@ -301,6 +405,11 @@ export const StoryViewerModal = ({
 
   const canGoPrev = storyIndex > 0 || groupIndex > 0;
   const canGoNext = storyIndex + 1 < currentStories.length || groupIndex + 1 < storyGroups.length;
+
+  // Active reaction emojis present on this story (for mini summary pills)
+  const activeReactionSummary = STORY_REACTIONS.filter(
+    (item) => (currentStory.reactionCounts?.[item.type] || 0) > 0
+  );
 
   return createPortal(
     <div
@@ -466,26 +575,106 @@ export const StoryViewerModal = ({
               )}
             </div>
           )}
+
+          {/* Floating Emoji Burst on React */}
+          {reactionBurst && (
+            <div className="story-reaction-burst" aria-hidden="true">
+              {reactionBurst}
+            </div>
+          )}
         </div>
 
-        {/* Bottom Caption & Actions */}
+        {/* Bottom Caption, Like (4-emoji picker) & Comment Controls */}
         <div className="story-viewer-footer">
           {currentStory.caption && (
             <p className="story-viewer-caption">{currentStory.caption}</p>
           )}
 
+          {/* 4-Variant Reaction Picker Popover */}
+          {showReactionPicker && (
+            <div
+              className="story-reaction-picker"
+              role="group"
+              aria-label="Choose a reaction"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {STORY_REACTIONS.map((reaction) => {
+                const isSelected = currentStory.myReaction === reaction.type;
+                const count = currentStory.reactionCounts?.[reaction.type] || 0;
+                return (
+                  <button
+                    key={reaction.type}
+                    type="button"
+                    className={`story-reaction-option ${isSelected ? 'selected' : ''}`}
+                    onClick={() => handleSelectReaction(reaction.type)}
+                    title={reaction.label}
+                    aria-label={`${reaction.label} reaction`}
+                    aria-pressed={isSelected}
+                  >
+                    <span className="story-reaction-emoji">{reaction.emoji}</span>
+                    <span className="story-reaction-name">{reaction.label}</span>
+                    {count > 0 && <span className="story-reaction-badge">{count}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div className="story-viewer-footer-row">
+            {/* Like Button with 4 Emoji Variants */}
+            <button
+              type="button"
+              className={`story-action-pill like-btn ${myReactionMeta ? 'reacted' : ''}`}
+              onClick={() => {
+                setShowComments(false);
+                setShowViewers(false);
+                setShowReactionPicker((prev) => !prev);
+              }}
+              aria-expanded={showReactionPicker}
+              aria-label="React to story"
+            >
+              {myReactionMeta ? (
+                <span className="story-like-active-emoji">{myReactionMeta.emoji}</span>
+              ) : (
+                <Heart size={15} />
+              )}
+              <span>{myReactionMeta ? myReactionMeta.label : 'Like'}</span>
+              {reactionTotal > 0 && (
+                <span className="story-pill-count">
+                  {activeReactionSummary.slice(0, 3).map((r) => r.emoji).join('')} {reactionTotal}
+                </span>
+              )}
+            </button>
+
+            {/* Comment Button */}
+            <button
+              type="button"
+              className={`story-action-pill comment-btn ${showComments ? 'active' : ''}`}
+              onClick={() => {
+                setShowReactionPicker(false);
+                setShowViewers(false);
+                setShowComments((prev) => !prev);
+              }}
+              aria-expanded={showComments}
+              aria-label="Comment on story"
+            >
+              <MessageCircle size={15} />
+              <span>Comment</span>
+              {commentTotal > 0 && <span className="story-pill-count">{commentTotal}</span>}
+            </button>
+
             {currentGroup.isOwn ? (
               <button
                 type="button"
                 className="story-views-btn"
-                onClick={() => setShowViewers((prev) => !prev)}
+                onClick={() => {
+                  setShowComments(false);
+                  setShowReactionPicker(false);
+                  setShowViewers((prev) => !prev);
+                }}
               >
                 <Eye size={15} />
-                <span>
-                  {currentStory.viewCount || 0}{' '}
-                  {currentStory.viewCount === 1 ? 'view' : 'views'}
-                </span>
+                <span>{currentStory.viewCount || 0}</span>
               </button>
             ) : (
               <button
@@ -495,15 +684,102 @@ export const StoryViewerModal = ({
                   onClose();
                   onMessageUser?.(owner);
                 }}
+                title={`Message ${owner?.fullName?.split(' ')[0]}`}
               >
-                <MessageCircle size={15} />
-                <span>Message {owner?.fullName?.split(' ')[0]}</span>
+                <Send size={14} />
               </button>
             )}
           </div>
         </div>
 
-        {/* Owner Viewer List Drawer */}
+        {/* Comments Slide-Up Drawer */}
+        {showComments && (
+          <div className="story-viewers-sheet story-comments-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="story-viewers-sheet-header">
+              <span>
+                <MessageCircle size={15} /> Comments ({commentTotal})
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowComments(false)}
+                aria-label="Close comments"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="story-viewers-list">
+              {commentList.length === 0 ? (
+                <p className="story-viewers-empty">No comments yet. Be the first to comment!</p>
+              ) : (
+                commentList.map((comment) => {
+                  const canDeleteComment =
+                    currentGroup.isOwn || String(comment.userId) === String(currentUser?._id);
+                  return (
+                    <div key={comment._id} className="story-comment-row">
+                      <img
+                        src={
+                          comment.avatar ||
+                          `https://api.dicebear.com/7.x/notionists/svg?seed=${comment.username || comment.fullName}&backgroundColor=b6e3f4`
+                        }
+                        alt={comment.fullName}
+                        className="story-viewer-row-avatar"
+                      />
+                      <div className="story-comment-content">
+                        <div className="story-comment-meta">
+                          <strong>{comment.fullName}</strong>
+                          <span>{formatStoryTimeAgo(comment.createdAt)}</span>
+                        </div>
+                        <p className="story-comment-text">{comment.text}</p>
+                      </div>
+                      {canDeleteComment && (
+                        <button
+                          type="button"
+                          className="story-comment-del-btn"
+                          onClick={() => handleDeleteComment(comment._id)}
+                          title="Delete comment"
+                          aria-label="Delete comment"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {commentError && (
+              <p className="story-comment-error" role="alert">
+                {commentError}
+              </p>
+            )}
+
+            <form className="story-comment-form" onSubmit={handleSubmitComment}>
+              <input
+                type="text"
+                className="story-comment-input"
+                placeholder="Write a comment..."
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                maxLength={MAX_STORY_COMMENT_LENGTH}
+                disabled={commentSubmitting}
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="story-comment-send-btn"
+                disabled={!commentText.trim() || commentSubmitting}
+                aria-label="Send comment"
+              >
+                <Send size={15} />
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Owner Viewer List Drawer (also shows who reacted!) */}
         {currentGroup.isOwn && showViewers && (
           <div className="story-viewers-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="story-viewers-sheet-header">
@@ -523,25 +799,38 @@ export const StoryViewerModal = ({
               {(currentStory.viewers || []).length === 0 ? (
                 <p className="story-viewers-empty">No views yet.</p>
               ) : (
-                currentStory.viewers.map((viewer) => (
-                  <div key={viewer.userId} className="story-viewer-row">
-                    <img
-                      src={
-                        viewer.avatar ||
-                        `https://api.dicebear.com/7.x/notionists/svg?seed=${viewer.username || viewer.fullName}&backgroundColor=b6e3f4`
-                      }
-                      alt={viewer.fullName}
-                      className="story-viewer-row-avatar"
-                    />
-                    <div className="story-viewer-row-info">
-                      <strong>{viewer.fullName}</strong>
-                      {viewer.username && <span>@{viewer.username}</span>}
+                currentStory.viewers.map((viewer) => {
+                  const viewerReaction = (currentStory.reactions || []).find(
+                    (r) => String(r.userId) === String(viewer.userId)
+                  );
+                  const reactionEmoji = viewerReaction
+                    ? getReactionMeta(viewerReaction.type)?.emoji
+                    : '';
+                  return (
+                    <div key={viewer.userId} className="story-viewer-row">
+                      <img
+                        src={
+                          viewer.avatar ||
+                          `https://api.dicebear.com/7.x/notionists/svg?seed=${viewer.username || viewer.fullName}&backgroundColor=b6e3f4`
+                        }
+                        alt={viewer.fullName}
+                        className="story-viewer-row-avatar"
+                      />
+                      <div className="story-viewer-row-info">
+                        <strong>{viewer.fullName}</strong>
+                        {viewer.username && <span>@{viewer.username}</span>}
+                      </div>
+                      {reactionEmoji && (
+                        <span className="story-viewer-reaction-tag" title={viewerReaction.type}>
+                          {reactionEmoji}
+                        </span>
+                      )}
+                      <span className="story-viewer-row-time">
+                        {formatStoryTimeAgo(viewer.viewedAt)}
+                      </span>
                     </div>
-                    <span className="story-viewer-row-time">
-                      {formatStoryTimeAgo(viewer.viewedAt)}
-                    </span>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

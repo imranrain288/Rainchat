@@ -238,9 +238,10 @@ export const sendMessage = async (req, res) => {
       }
     }
 
-    // Find or create conversation
+    // Find or create 1-on-1 conversation (never match a group chat)
     let conversation = await Conversation.findOne({
-      participants: { $all: [senderId, receiverId] },
+      isGroup: { $ne: true },
+      participants: { $all: [senderId, receiverId], $size: 2 },
     });
 
     if (!conversation) {
@@ -421,7 +422,8 @@ export const deleteConversation = async (req, res) => {
     });
 
     let conversation = await Conversation.findOne({
-      participants: { $all: [myId, userToChatId] },
+      isGroup: { $ne: true },
+      participants: { $all: [myId, userToChatId], $size: 2 },
     });
     if (!conversation) {
       conversation = await Conversation.create({ participants: [myId, userToChatId] });
@@ -436,7 +438,7 @@ export const deleteConversation = async (req, res) => {
       if (socketId) {
         io.to(socketId).emit('chatHistoryDeleted', {
           actorId: myId.toString(),
-          chatWithId: userToChatId.toString(),
+          chatWithId: String(participantId) === String(myId) ? userToChatId.toString() : myId.toString(),
         });
       }
     });
@@ -508,7 +510,8 @@ export const clearChat = async (req, res) => {
     });
 
     const conversation = await Conversation.findOne({
-      participants: { $all: [myId, userToChatId] },
+      isGroup: { $ne: true },
+      participants: { $all: [myId, userToChatId], $size: 2 },
     });
     if (conversation) {
       conversation.lastMessage = null;

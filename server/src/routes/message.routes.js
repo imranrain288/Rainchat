@@ -58,9 +58,9 @@ router.post('/send/:id', protectRoute, sendMessage);
 router.put('/:id', protectRoute, editMessage);
 router.put('/:id/favorite', protectRoute, toggleFavoriteMessage);
 router.put('/:id/report', protectRoute, reportMessage);
-router.delete('/:id', protectRoute, deleteMessage);
 router.delete('/conversation/:id/history', protectRoute, clearChat);
 router.delete('/conversation/:id', protectRoute, deleteConversation);
+router.delete('/:id', protectRoute, deleteMessage);
 router.put('/read/:id', protectRoute, markMessagesAsRead);
 
 export default router;

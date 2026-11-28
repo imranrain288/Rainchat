@@ -17,6 +17,47 @@ const storyViewerSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const storyReactionSchema = new mongoose.Schema(
+  {
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    type: {
+      type: String,
+      enum: ['heart', 'thumb', 'laughing', 'care'],
+      required: true,
+    },
+    reactedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: false }
+);
+
+const storyCommentSchema = new mongoose.Schema(
+  {
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    text: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 300,
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: true }
+);
+
 const storySchema = new mongoose.Schema(
   {
     userId: {
@@ -98,6 +139,14 @@ const storySchema = new mongoose.Schema(
     },
     viewers: {
       type: [storyViewerSchema],
+      default: [],
+    },
+    reactions: {
+      type: [storyReactionSchema],
+      default: [],
+    },
+    comments: {
+      type: [storyCommentSchema],
       default: [],
     },
     expiresAt: {

@@ -2,6 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validateStoryPayload,
+  validateStoryReactionType,
+  validateStoryCommentText,
+  summarizeStoryReactions,
   groupStoriesByUser,
   MAX_STORY_VIDEO_SECONDS,
 } from './story.service.js';
@@ -110,5 +113,34 @@ describe('Story validation & grouping service', () => {
     assert.equal(groups[2].user._id, 'u_viewed');
     assert.equal(groups[2].hasUnviewed, false);
     assert.equal(groups[2].stories[0].viewers.length, 0); // non-owner does not receive viewer list
+  });
+
+  it('validates the 4 story reaction variants and summarizes counts', () => {
+    for (const variant of ['heart', 'thumb', 'laughing', 'care']) {
+      assert.equal(validateStoryReactionType(variant).valid, true);
+    }
+    assert.equal(validateStoryReactionType('angry').valid, false);
+
+    const summary = summarizeStoryReactions(
+      [
+        { userId: { _id: 'u1', fullName: 'A' }, type: 'heart' },
+        { userId: { _id: 'u2', fullName: 'B' }, type: 'laughing' },
+        { userId: { _id: 'u3', fullName: 'C' }, type: 'care' },
+        { userId: { _id: 'u4', fullName: 'D' }, type: 'thumb' },
+      ],
+      'u3'
+    );
+    assert.equal(summary.reactionCounts.total, 4);
+    assert.equal(summary.reactionCounts.heart, 1);
+    assert.equal(summary.reactionCounts.thumb, 1);
+    assert.equal(summary.reactionCounts.laughing, 1);
+    assert.equal(summary.reactionCounts.care, 1);
+    assert.equal(summary.myReaction, 'care');
+  });
+
+  it('validates story comments', () => {
+    assert.equal(validateStoryCommentText('Nice shot!').valid, true);
+    assert.equal(validateStoryCommentText('   ').valid, false);
+    assert.equal(validateStoryCommentText('a'.repeat(301)).valid, false);
   });
 });
