@@ -1,18 +1,45 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { X, Save, RefreshCw, CheckCircle2, Trash2, AlertCircle } from 'lucide-react';
+import { X, Save, RefreshCw, CheckCircle2, Trash2, AlertCircle, Upload, Camera } from 'lucide-react';
 import { isValidPhone, normalizePhone } from '../services/contacts.service';
 
-const PRESET_AVATARS = [
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=150&auto=format&fit=crop&q=80',
-];
+const MAX_AVATAR_FILE_BYTES = 8 * 1024 * 1024;
+const ALLOWED_AVATAR_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp'];
+
+const resizeAvatarToDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const size = 320;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Could not process this image.'));
+        return;
+      }
+
+      // Center square crop so circular avatars never stretch
+      const minDim = Math.min(img.width, img.height);
+      const sx = Math.floor((img.width - minDim) / 2);
+      const sy = Math.floor((img.height - minDim) / 2);
+      ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+
+      const outputMime = file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+      resolve(canvas.toDataURL(outputMime, 0.85));
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Could not read the selected image file.'));
+    };
+
+    img.src = objectUrl;
+  });
 
 export const UserProfileModal = ({ isOpen, onClose }) => {
   const { user, updateProfile, deleteAccount } = useAuth();
@@ -24,10 +51,12 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
     user?.displayPreference || 'original'
   );
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [profileError, setProfileError] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const avatarFileInputRef = useRef(null);
 
   useEffect(() => {
     if (isOpen && user) {
@@ -52,8 +81,37 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
   };
 
   const handleRandomize = () => {
+    setProfileError('');
     const seed = Math.random().toString(36).substring(7);
     setAvatar(`https://api.dicebear.com/7.x/notionists/svg?seed=${seed}&backgroundColor=b6e3f4,c0aede,ffd5dc`);
+  };
+
+  const handleAvatarFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    setProfileError('');
+    if (!file) return;
+
+    const mime = (file.type || '').toLowerCase();
+    if (!ALLOWED_AVATAR_TYPES.includes(mime)) {
+      setProfileError('Please choose a JPG, PNG, GIF, or WebP image.');
+      return;
+    }
+
+    if (file.size > MAX_AVATAR_FILE_BYTES) {
+      setProfileError('Profile photo must be 8 MB or smaller.');
+      return;
+    }
+
+    try {
+      setUploadingPhoto(true);
+      const dataUrl = await resizeAvatarToDataUrl(file);
+      setAvatar(dataUrl);
+    } catch (err) {
+      setProfileError(err.message || 'Could not load that image.');
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -138,15 +196,50 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
         )}
 
         <form className="profile-settings-form" onSubmit={handleSubmit}>
-          {/* Avatar Preview */}
+          {/* Avatar Preview & Device Upload */}
           <div className="profile-avatar-section">
-            <div className="avatar-wrapper profile-avatar-preview">
-              <img src={avatar} alt={fullName} className="avatar-img" />
-            </div>
-            <button type="button" className="demo-pill" onClick={handleRandomize}>
-              <RefreshCw size={13} />
-              <span>Random Avatar</span>
+            <input
+              ref={avatarFileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/gif,image/webp"
+              onChange={handleAvatarFileChange}
+              hidden
+            />
+            <button
+              type="button"
+              className="profile-avatar-upload-trigger"
+              onClick={() => avatarFileInputRef.current?.click()}
+              disabled={uploadingPhoto || saving}
+              title="Upload profile picture from device"
+              aria-label="Upload profile picture from device"
+            >
+              <div className="avatar-wrapper profile-avatar-preview">
+                <img src={avatar} alt={fullName} className="avatar-img" />
+              </div>
+              <span className="profile-avatar-camera-badge" aria-hidden="true">
+                <Camera size={12} />
+              </span>
             </button>
+            <div className="profile-avatar-actions">
+              <button
+                type="button"
+                className="demo-pill"
+                onClick={() => avatarFileInputRef.current?.click()}
+                disabled={uploadingPhoto || saving}
+              >
+                <Upload size={13} />
+                <span>{uploadingPhoto ? 'Loading...' : 'Upload Photo'}</span>
+              </button>
+              <button
+                type="button"
+                className="demo-pill"
+                onClick={handleRandomize}
+                disabled={uploadingPhoto || saving}
+              >
+                <RefreshCw size={13} />
+                <span>Random Avatar</span>
+              </button>
+            </div>
           </div>
 
           <div className="form-group">

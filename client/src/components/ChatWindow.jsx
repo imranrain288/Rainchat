@@ -222,6 +222,7 @@ export const ChatWindow = ({ onBackToSidebar }) => {
     setChatLightBg(color);
     localStorage.setItem(LIGHT_CHAT_BG_STORAGE_KEY, color);
     document.documentElement.style.setProperty('--chat-light-bg', color);
+    window.dispatchEvent(new CustomEvent('conversa-chat-bg-change', { detail: color }));
   };
 
   useEffect(() => {
