@@ -35,18 +35,19 @@ export const DashboardPage = () => {
         return () => window.removeEventListener('conversa-chat-bg-change', handleBgChange);
     }, []);
 
-    // Sync browser chrome / mobile bottom navigation bar color with the active screen & theme
+    // Keep browser top toolbar matched to the header theme, while matching the bottom edge to the active view
     useEffect(() => {
         const isShowingChat = Boolean(selectedUser) && !isMobileSidebarOpen;
-        let surfaceColor;
+        const headerBarColor = theme === 'light' ? '#ffffff' : '#101522';
+        let bottomSurfaceColor;
         if (theme === 'light') {
-            surfaceColor = isShowingChat ? (chatLightBg || '#E5D3AF') : '#ffffff';
+            bottomSurfaceColor = isShowingChat ? (chatLightBg || '#E5D3AF') : '#ffffff';
         } else {
-            surfaceColor = isShowingChat ? '#0a0d14' : '#101522';
+            bottomSurfaceColor = isShowingChat ? '#0a0d14' : '#101522';
         }
 
-        document.documentElement.style.backgroundColor = surfaceColor;
-        document.body.style.backgroundColor = surfaceColor;
+        document.documentElement.style.backgroundColor = bottomSurfaceColor;
+        document.body.style.backgroundColor = bottomSurfaceColor;
 
         let themeMeta = document.querySelector('meta[name="theme-color"]');
         if (!themeMeta) {
@@ -54,7 +55,7 @@ export const DashboardPage = () => {
             themeMeta.setAttribute('name', 'theme-color');
             document.head.appendChild(themeMeta);
         }
-        themeMeta.setAttribute('content', surfaceColor);
+        themeMeta.setAttribute('content', headerBarColor);
 
         return () => {
             document.documentElement.style.backgroundColor = '';
