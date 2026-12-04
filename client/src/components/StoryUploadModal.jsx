@@ -13,6 +13,9 @@ import {
   Image as ImageIcon,
   Type,
   Music,
+  SwitchCamera,
+  SlidersHorizontal,
+  Move,
   Play,
   Pause,
   Check,
@@ -31,6 +34,9 @@ import {
   readFileAsDataUrl,
   prepareStoryImageDataUrl,
   publishStoryResilient,
+  STORY_FILTERS,
+  getStoryFilterCss,
+  clampOverlayPoint,
 } from '../services/story.service';
 import { STORY_MUSIC_PRESETS, startPresetMusicLoop } from '../services/storyAudio.service';
 
@@ -60,13 +66,20 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
   const [overlayText, setOverlayText] = useState('');
   const [overlayColor, setOverlayColor] = useState('#ffffff');
   const [overlayBgStyle, setOverlayBgStyle] = useState('glass'); // 'none' | 'glass' | 'solid'
-  const [overlayPosition, setOverlayPosition] = useState('center'); // 'top' | 'center' | 'bottom'
+  const [overlayPosition, setOverlayPosition] = useState('center'); // 'top' | 'center' | 'bottom' (quick presets)
+  const [overlayX, setOverlayX] = useState(50); // % across the story (drag anywhere)
+  const [overlayY, setOverlayY] = useState(50); // % down the story (drag anywhere)
+  const [overlayScale, setOverlayScale] = useState(1);
+  const [isDraggingText, setIsDraggingText] = useState(false);
+  const [filterId, setFilterId] = useState('none');
 
   const [selectedMusic, setSelectedMusic] = useState(null); // { type: 'preset'|'custom', presetId, title, artist, audioUrl }
   const [previewingMusicId, setPreviewingMusicId] = useState(null);
 
   // Live camera / 20s recorder state
   const [cameraReady, setCameraReady] = useState(false);
+  const [facingMode, setFacingMode] = useState('user'); // 'user' = front, 'environment' = back
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
 
@@ -80,6 +93,8 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
   const cancelRecordingRef = useRef(false);
   const presetMusicControllerRef = useRef(null);
   const customAudioPreviewRef = useRef(null);
+  const previewStageRef = useRef(null);
+  const textDragRef = useRef({ active: false, startX: 0, startY: 0, originX: 50, originY: 50 });
 
   const stopMusicPreview = () => {
     if (presetMusicControllerRef.current) {
@@ -126,6 +141,11 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
     setDurationSeconds(DEFAULT_STORY_IMAGE_SECONDS);
     setActiveTool(null);
     setOverlayText('');
+    setOverlayX(50);
+    setOverlayY(50);
+    setOverlayScale(1);
+    setOverlayPosition('center');
+    setFilterId('none');
     setSelectedMusic(null);
     setError('');
   };
@@ -174,7 +194,7 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'user' }, width: { ideal: 720 }, height: { ideal: 1280 } },
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 720 }, height: { ideal: 1280 } },
           audio: cameraCaptureType === 'video',
         });
         if (cancelled) {
@@ -186,6 +206,15 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
           cameraVideoRef.current.srcObject = stream;
         }
         setCameraReady(true);
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const cameraCount = devices.filter((d) => d.kind === 'videoinput').length;
+          if (!cancelled) {
+            setHasMultipleCameras(cameraCount > 1 || (navigator.maxTouchPoints || 0) > 0);
+          }
+        } catch {
+          if (!cancelled) setHasMultipleCameras((navigator.maxTouchPoints || 0) > 0);
+        }
       } catch (err) {
         if (!cancelled) {
           setError(
@@ -203,7 +232,7 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
       cancelled = true;
       stopCameraStream();
     };
-  }, [isOpen, mode, cameraCaptureType, previewUrl]);
+  }, [isOpen, mode, cameraCaptureType, previewUrl, facingMode]);
 
   if (!isOpen) return null;
 
@@ -326,7 +355,15 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const captureCtx = canvas.getContext('2d');
+    if (captureCtx) {
+      if (facingMode === 'user') {
+        // Match the mirrored selfie preview
+        captureCtx.translate(canvas.width, 0);
+        captureCtx.scale(-1, 1);
+      }
+      captureCtx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    }
     canvas.toBlob(
       (blob) => {
         if (!blob) {
@@ -457,9 +494,13 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
               color: overlayColor,
               bgStyle: overlayBgStyle,
               position: overlayPosition,
+              x: overlayX,
+              y: overlayY,
+              scale: overlayScale,
             }
           : null,
         music: selectedMusic || null,
+        filter: filterId,
       };
 
       const { story } = await publishStoryResilient(api, payload, user);
@@ -471,6 +512,44 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
       setPublishing(false);
     }
   };
+
+  const handleTextPointerDown = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    textDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: overlayX,
+      originY: overlayY,
+    };
+    setIsDraggingText(true);
+  };
+
+  const handleTextPointerMove = (e) => {
+    const drag = textDragRef.current;
+    if (!drag.active) return;
+    const rect = previewStageRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return;
+    setOverlayX(clampOverlayPoint(drag.originX + ((e.clientX - drag.startX) / rect.width) * 100));
+    setOverlayY(clampOverlayPoint(drag.originY + ((e.clientY - drag.startY) / rect.height) * 100));
+  };
+
+  const handleTextPointerUp = (e) => {
+    if (!textDragRef.current.active) return;
+    textDragRef.current.active = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    setIsDraggingText(false);
+  };
+
+  const applyTextPositionPreset = (presetKey) => {
+    setOverlayPosition(presetKey);
+    setOverlayX(50);
+    setOverlayY(presetKey === 'top' ? 16 : presetKey === 'bottom' ? 84 : 50);
+  };
+
+  const previewFilterCss = getStoryFilterCss(filterId);
 
   return createPortal(
     <div
@@ -544,18 +623,24 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
         <form className="story-upload-body" onSubmit={handlePublish}>
           {previewUrl ? (
             <>
-              <div className="story-preview-stage">
+              <div className="story-preview-stage" ref={previewStageRef}>
                 {mediaType === 'video' ? (
                   <video
                     src={previewUrl}
                     className="story-preview-media"
-                    controls
+                    style={{ filter: previewFilterCss }}
                     autoPlay
                     loop
+                    muted
                     playsInline
                   />
                 ) : (
-                  <img src={previewUrl} alt="Story preview" className="story-preview-media" />
+                  <img
+                    src={previewUrl}
+                    alt="Story preview"
+                    className="story-preview-media"
+                    style={{ filter: previewFilterCss }}
+                  />
                 )}
 
                 <div className="story-preview-badges">
@@ -578,9 +663,18 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
                   </button>
                 </div>
 
-                {/* Live Text Overlay Preview */}
+                {/* Draggable Text Overlay: press & drag to move it anywhere */}
                 {overlayText.trim() && (
-                  <div className={`story-text-overlay pos-${overlayPosition}`}>
+                  <div
+                    className={`story-text-free draggable ${isDraggingText ? 'dragging' : ''}`}
+                    style={{ left: `${overlayX}%`, top: `${overlayY}%`, '--text-scale': overlayScale }}
+                    onPointerDown={handleTextPointerDown}
+                    onPointerMove={handleTextPointerMove}
+                    onPointerUp={handleTextPointerUp}
+                    onPointerCancel={handleTextPointerUp}
+                    role="button"
+                    aria-label="Drag to move text"
+                  >
                     <span
                       className={`story-text-overlay-pill style-${overlayBgStyle}`}
                       style={{ color: overlayColor }}
@@ -610,6 +704,14 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
                 >
                   <Type size={15} />
                   <span>{overlayText.trim() ? 'Edit Text' : 'Add Text'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`story-tool-btn ${activeTool === 'filter' ? 'active' : ''} ${filterId !== 'none' ? 'has-value' : ''}`}
+                  onClick={() => setActiveTool((prev) => (prev === 'filter' ? null : 'filter'))}
+                >
+                  <SlidersHorizontal size={15} />
+                  <span>{filterId !== 'none' ? STORY_FILTERS.find((f) => f.id === filterId)?.label : 'Filter'}</span>
                 </button>
                 <button
                   type="button"
@@ -680,13 +782,66 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
                         <button
                           key={posKey}
                           type="button"
-                          className={`story-mini-chip ${overlayPosition === posKey ? 'active' : ''}`}
-                          onClick={() => setOverlayPosition(posKey)}
+                          className={`story-mini-chip ${overlayPosition === posKey && overlayX === 50 ? 'active' : ''}`}
+                          onClick={() => applyTextPositionPreset(posKey)}
                         >
                           {posKey.charAt(0).toUpperCase() + posKey.slice(1)}
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  <div className="story-text-size-row">
+                    <span className="story-text-size-label">A</span>
+                    <input
+                      type="range"
+                      className="avatar-zoom-slider"
+                      min="0.6"
+                      max="2.6"
+                      step="0.05"
+                      value={overlayScale}
+                      onChange={(e) => setOverlayScale(Number(e.target.value))}
+                      aria-label="Text size"
+                    />
+                    <span className="story-text-size-label big">A</span>
+                  </div>
+                  <p className="story-drag-hint">
+                    <Move size={12} /> Press &amp; drag the text on the photo/video to move it anywhere.
+                  </p>
+                </div>
+              )}
+
+              {/* Filter Picker Panel */}
+              {activeTool === 'filter' && (
+                <div className="story-tool-panel">
+                  <div className="story-music-panel-header">
+                    <span>Choose a filter</span>
+                    {filterId !== 'none' && (
+                      <button type="button" className="story-mini-chip" onClick={() => setFilterId('none')}>
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="story-filter-strip" role="listbox" aria-label="Story filters">
+                    {STORY_FILTERS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        role="option"
+                        aria-selected={filterId === f.id}
+                        className={`story-filter-chip ${filterId === f.id ? 'active' : ''}`}
+                        onClick={() => setFilterId(f.id)}
+                      >
+                        <span className="story-filter-thumb">
+                          {mediaType === 'image' ? (
+                            <img src={previewUrl} alt="" style={{ filter: f.css }} />
+                          ) : (
+                            <span className="story-filter-thumb-video" style={{ filter: f.css }} />
+                          )}
+                        </span>
+                        <span>{f.label}</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
@@ -808,7 +963,7 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
               <h4>Upload a Photo or Short Video</h4>
               <p>
                 Photos (JPG, PNG, GIF, WebP) or short videos up to{' '}
-                <strong>{MAX_STORY_VIDEO_SECONDS} seconds</strong> (max 10 MB). Add text &amp; music right on your story!
+                <strong>{MAX_STORY_VIDEO_SECONDS} seconds</strong> (video clips up to 50 MB, photos up to 15 MB). Add text, filters &amp; music right on your story!
               </p>
               <button
                 type="button"
@@ -849,7 +1004,20 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
                   muted
                   playsInline
                   className="story-preview-media"
+                  style={{ transform: facingMode === 'user' ? 'scaleX(-1)' : 'none' }}
                 />
+                {hasMultipleCameras && !isRecording && (
+                  <button
+                    type="button"
+                    className="story-camera-flip-btn"
+                    onClick={() => setFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'))}
+                    title="Switch between front and back camera"
+                    aria-label="Switch camera"
+                  >
+                    <SwitchCamera size={18} />
+                    <span>{facingMode === 'user' ? 'Front' : 'Back'}</span>
+                  </button>
+                )}
                 {isRecording && (
                   <div className="story-recording-indicator">
                     <span className="story-rec-dot" />

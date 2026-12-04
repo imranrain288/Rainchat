@@ -1,8 +1,8 @@
 export const MAX_STORY_VIDEO_SECONDS = 20;
 export const DEFAULT_STORY_IMAGE_SECONDS = 5;
 export const DEFAULT_STORY_IMAGE_WITH_MUSIC_SECONDS = 12;
-export const MAX_STORY_IMAGE_BYTES = 8 * 1024 * 1024;
-export const MAX_STORY_VIDEO_BYTES = 10 * 1024 * 1024;
+export const MAX_STORY_IMAGE_BYTES = 15 * 1024 * 1024;
+export const MAX_STORY_VIDEO_BYTES = 50 * 1024 * 1024;
 export const MAX_STORY_AUDIO_BYTES = 5 * 1024 * 1024;
 export const MAX_STORY_COMMENT_LENGTH = 300;
 
@@ -15,6 +15,35 @@ export const STORY_REACTIONS = [
 
 export const getReactionMeta = (type) =>
   STORY_REACTIONS.find((item) => item.type === type) || null;
+
+/* Photo / video filters (applied with CSS filter in preview and viewer) */
+export const STORY_FILTERS = [
+  { id: 'none', label: 'Original', css: 'none' },
+  { id: 'vivid', label: 'Vivid', css: 'saturate(1.55) contrast(1.1)' },
+  { id: 'warm', label: 'Warm', css: 'sepia(0.28) saturate(1.3) hue-rotate(-12deg) brightness(1.05)' },
+  { id: 'cool', label: 'Cool', css: 'saturate(1.1) hue-rotate(16deg) brightness(1.03) contrast(1.05)' },
+  { id: 'mono', label: 'Mono', css: 'grayscale(1) contrast(1.1)' },
+  { id: 'sepia', label: 'Sepia', css: 'sepia(0.85) contrast(1.05)' },
+  { id: 'fade', label: 'Fade', css: 'contrast(0.85) brightness(1.15) saturate(0.82)' },
+  { id: 'dramatic', label: 'Drama', css: 'contrast(1.4) brightness(0.9) saturate(1.2)' },
+];
+
+export const getStoryFilterCss = (filterId) =>
+  STORY_FILTERS.find((f) => f.id === filterId)?.css || 'none';
+
+const STORY_API_ORIGIN = String(
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) || ''
+).replace(/\/$/, '');
+
+/** Server-hosted story media is stored as /uploads/stories/...; make it absolute for the deployed API. */
+export const resolveStoryMediaUrl = (url) => {
+  if (typeof url !== 'string' || !url) return '';
+  if (/^(https?:|data:|blob:)/i.test(url)) return url;
+  return `${STORY_API_ORIGIN}${url.startsWith('/') ? '' : '/'}${url}`;
+};
+
+export const clampOverlayPoint = (value, min = 4, max = 96) =>
+  Math.min(max, Math.max(min, Number.isFinite(value) ? value : 50));
 
 export const computeReactionSummary = (reactions = [], currentUserId = '') => {
   const meId = String(currentUserId || '');
@@ -68,14 +97,14 @@ export const classifyStoryFile = (file) => {
   const mime = file.type.toLowerCase();
   if (ALLOWED_STORY_IMAGE_TYPES.includes(mime)) {
     if (file.size > MAX_STORY_IMAGE_BYTES) {
-      return { valid: false, message: 'Story photos must be 8 MB or smaller.' };
+      return { valid: false, message: 'Story photos must be 15 MB or smaller.' };
     }
     return { valid: true, mediaType: 'image' };
   }
 
   if (ALLOWED_STORY_VIDEO_TYPES.includes(mime)) {
     if (file.size > MAX_STORY_VIDEO_BYTES) {
-      return { valid: false, message: 'Story videos must be 10 MB or smaller.' };
+      return { valid: false, message: 'Story videos must be 50 MB or smaller.' };
     }
     return { valid: true, mediaType: 'video' };
   }
@@ -454,6 +483,7 @@ export const publishStoryResilient = async (apiClient, storyPayload, currentUser
     caption: storyPayload.caption || '',
     textOverlay: storyPayload.textOverlay?.text ? storyPayload.textOverlay : null,
     music: storyPayload.music?.type ? storyPayload.music : null,
+    filter: storyPayload.filter || 'none',
     durationSeconds:
       storyPayload.durationSeconds ||
       (storyPayload.music?.type

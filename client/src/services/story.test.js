@@ -6,6 +6,9 @@ import {
   validateStoryVideoDuration,
   formatStoryTimeAgo,
   mergeStoryGroups,
+  getStoryFilterCss,
+  resolveStoryMediaUrl,
+  clampOverlayPoint,
   MAX_STORY_VIDEO_SECONDS,
 } from './story.service.js';
 
@@ -22,8 +25,24 @@ describe('Client story helpers', () => {
   });
 
   it('rejects oversized or unsupported files', () => {
-    assert.equal(classifyStoryFile({ type: 'video/mp4', size: 15 * 1024 * 1024 }).valid, false);
+    assert.equal(classifyStoryFile({ type: 'video/mp4', size: 55 * 1024 * 1024 }).valid, false);
+    assert.equal(classifyStoryFile({ type: 'image/png', size: 16 * 1024 * 1024 }).valid, false);
     assert.equal(classifyStoryFile({ type: 'application/pdf', size: 10_000 }).valid, false);
+  });
+
+  it('allows videos up to 50 MB and photos up to 15 MB', () => {
+    assert.equal(classifyStoryFile({ type: 'video/mp4', size: 49 * 1024 * 1024 }).valid, true);
+    assert.equal(classifyStoryFile({ type: 'image/jpeg', size: 14 * 1024 * 1024 }).valid, true);
+  });
+
+  it('resolves filters, media URLs, and overlay bounds', () => {
+    assert.equal(getStoryFilterCss('none'), 'none');
+    assert.match(getStoryFilterCss('mono'), /grayscale/);
+    assert.equal(getStoryFilterCss('unknown'), 'none');
+    assert.equal(resolveStoryMediaUrl('data:image/png;base64,AA'), 'data:image/png;base64,AA');
+    assert.equal(resolveStoryMediaUrl('/uploads/stories/a.mp4'), '/uploads/stories/a.mp4');
+    assert.equal(clampOverlayPoint(-5), 4);
+    assert.equal(clampOverlayPoint(150), 96);
   });
 
   it('validates custom music audio files up to 5 MB', () => {

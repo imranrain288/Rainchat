@@ -6915,3 +6915,164 @@ textarea {
     line-height: 1;
     margin-right: 0.25rem;
 }
+
+/* ==========================================================================
+   Story: portrait stage, draggable text, filters, camera switch
+   ========================================================================== */
+.story-preview-stage,
+.story-camera-feed {
+    width: auto;
+    height: min(440px, 58dvh);
+    max-height: none;
+    aspect-ratio: 9 / 16;
+    align-self: center;
+    container-type: size;
+}
+
+.story-camera-feed .story-preview-media {
+    object-fit: cover;
+}
+
+.story-viewer-stage {
+    position: relative;
+    container-type: size;
+}
+
+.story-creative-toolbar {
+    grid-template-columns: repeat(3, 1fr);
+}
+
+.story-text-free {
+    position: absolute;
+    z-index: 3;
+    width: max-content;
+    max-width: 92%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    touch-action: none;
+}
+
+.story-text-free .story-text-overlay-pill {
+    display: inline-block;
+    max-width: 100%;
+    font-size: calc(1.08rem * var(--text-scale, 1));
+}
+
+@supports (font-size: 1cqw) {
+    .story-text-free .story-text-overlay-pill {
+        font-size: calc(5.4cqw * var(--text-scale, 1));
+    }
+}
+
+.story-text-free.draggable {
+    pointer-events: auto;
+    cursor: grab;
+    padding: 3px;
+    outline: 1.5px dashed rgba(255, 255, 255, 0.8);
+    outline-offset: 2px;
+    border-radius: 12px;
+}
+
+.story-text-free.draggable.dragging {
+    cursor: grabbing;
+    outline-color: #ffffff;
+}
+
+.story-text-size-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.story-text-size-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.story-text-size-label.big {
+    font-size: 1.1rem;
+}
+
+.story-drag-hint {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+
+.story-filter-strip {
+    display: flex;
+    gap: 0.5rem;
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
+    scrollbar-width: thin;
+}
+
+.story-filter-chip {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: 10px;
+    border: 2px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.story-filter-chip.active {
+    border-color: #1b42be;
+    color: var(--text-main);
+    background: rgba(27, 66, 190, 0.12);
+}
+
+.story-filter-thumb {
+    width: 52px;
+    height: 52px;
+    border-radius: 8px;
+    overflow: hidden;
+    display: block;
+    background: #0f172a;
+}
+
+.story-filter-thumb img,
+.story-filter-thumb-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.story-filter-thumb-video {
+    background: linear-gradient(135deg, #f97316 0%, #ec4899 40%, #3b82f6 75%, #10b981 100%);
+}
+
+.story-camera-flip-btn {
+    position: absolute;
+    right: 0.6rem;
+    bottom: 0.6rem;
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.45rem 0.75rem;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    background: rgba(15, 23, 42, 0.72);
+    color: #ffffff;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+}
+
+.story-camera-flip-btn:hover {
+    background: rgba(27, 66, 190, 0.9);
+}

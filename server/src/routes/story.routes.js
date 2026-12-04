@@ -13,6 +13,8 @@ import {
 const router = express.Router();
 
 router.use(protectRoute);
+// Story uploads carry base64 media (videos up to 50 MB, photos up to 15 MB)
+router.use(express.json({ limit: '80mb' }));
 
 router.get('/', getStories);
 router.post('/', createStory);

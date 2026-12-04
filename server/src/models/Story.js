@@ -102,6 +102,14 @@ const storySchema = new mongoose.Schema(
         enum: ['top', 'center', 'bottom'],
         default: 'center',
       },
+      x: { type: Number, default: 50 },
+      y: { type: Number, default: 50 },
+      scale: { type: Number, default: 1 },
+    },
+    filter: {
+      type: String,
+      enum: ['none', 'vivid', 'warm', 'cool', 'mono', 'sepia', 'fade', 'dramatic'],
+      default: 'none',
     },
     music: {
       type: {

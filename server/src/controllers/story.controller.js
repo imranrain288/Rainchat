@@ -3,12 +3,24 @@ import { User } from '../models/User.js';
 import { io, getUserRoom } from '../socket/socket.js';
 import {
   validateStoryPayload,
+  saveStoryMediaFile,
+  deleteStoryMediaFile,
+  cleanupOrphanStoryFiles,
   validateStoryReactionType,
   validateStoryCommentText,
   summarizeStoryReactions,
   formatStoryForViewer,
   groupStoriesByUser,
 } from '../services/story.service.js';
+
+export const runStoryFileCleanup = async () => {
+  try {
+    const activeStories = await Story.find({}).select('mediaUrl');
+    await cleanupOrphanStoryFiles(activeStories.map((s) => s.mediaUrl));
+  } catch (error) {
+    console.warn('Story file cleanup skipped:', error.message);
+  }
+};
 
 export const getStories = async (req, res) => {
   try {
@@ -60,9 +72,12 @@ export const createStory = async (req, res) => {
       });
     }
 
+    const storedMediaUrl = await saveStoryMediaFile(validation.data.mediaUrl);
+
     const story = await Story.create({
       userId: currentUserId,
       ...validation.data,
+      mediaUrl: storedMediaUrl,
     });
 
     await story.populate('userId', 'fullName username avatar');
@@ -163,7 +178,9 @@ export const deleteStory = async (req, res) => {
       });
     }
 
+    const storedMediaUrl = story.mediaUrl;
     await story.deleteOne();
+    deleteStoryMediaFile(storedMediaUrl);
 
     io.emit('story:deleted', {
       storyId: String(storyId),

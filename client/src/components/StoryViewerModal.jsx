@@ -29,6 +29,8 @@ import {
   reactToStoryResilient,
   addStoryCommentResilient,
   deleteStoryCommentResilient,
+  getStoryFilterCss,
+  resolveStoryMediaUrl,
 } from '../services/story.service';
 import { startPresetMusicLoop } from '../services/storyAudio.service';
 
@@ -530,8 +532,9 @@ export const StoryViewerModal = ({
             <video
               key={currentStory._id}
               ref={videoRef}
-              src={currentStory.mediaUrl}
+              src={resolveStoryMediaUrl(currentStory.mediaUrl)}
               className="story-viewer-media"
+              style={{ filter: getStoryFilterCss(currentStory.filter) }}
               playsInline
               autoPlay
               muted={isMuted || Boolean(currentStory.music?.type)}
@@ -541,23 +544,34 @@ export const StoryViewerModal = ({
           ) : (
             <img
               key={currentStory._id}
-              src={currentStory.mediaUrl}
+              src={resolveStoryMediaUrl(currentStory.mediaUrl)}
               alt={currentStory.caption || 'Story photo'}
               className="story-viewer-media"
+              style={{ filter: getStoryFilterCss(currentStory.filter) }}
             />
           )}
 
-          {/* Instagram-style Text Overlay */}
-          {currentStory.textOverlay?.text && (
-            <div className={`story-text-overlay pos-${currentStory.textOverlay.position || 'center'}`}>
-              <span
-                className={`story-text-overlay-pill style-${currentStory.textOverlay.bgStyle || 'glass'}`}
-                style={{ color: currentStory.textOverlay.color || '#ffffff' }}
+          {/* Instagram-style Text Overlay (positioned where the author dragged it) */}
+          {currentStory.textOverlay?.text && (() => {
+            const overlay = currentStory.textOverlay;
+            const fallbackY = overlay.position === 'top' ? 16 : overlay.position === 'bottom' ? 84 : 50;
+            const overlayX = Number.isFinite(overlay.x) ? overlay.x : 50;
+            const overlayY = Number.isFinite(overlay.y) ? overlay.y : fallbackY;
+            const overlayScale = Number.isFinite(overlay.scale) ? overlay.scale : 1;
+            return (
+              <div
+                className="story-text-free"
+                style={{ left: `${overlayX}%`, top: `${overlayY}%`, '--text-scale': overlayScale }}
               >
-                {currentStory.textOverlay.text}
-              </span>
-            </div>
-          )}
+                <span
+                  className={`story-text-overlay-pill style-${overlay.bgStyle || 'glass'}`}
+                  style={{ color: overlay.color || '#ffffff' }}
+                >
+                  {overlay.text}
+                </span>
+              </div>
+            );
+          })()}
 
           {/* Instagram-style Music Badge */}
           {currentStory.music?.type && (

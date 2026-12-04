@@ -20,6 +20,7 @@ import messageRoutes from './routes/message.routes.js';
 import aiRoutes from './routes/ai.routes.js';
 import storyRoutes from './routes/story.routes.js';
 import { startScheduledMessageWorker } from './services/scheduledMessage.service.js';
+import { runStoryFileCleanup } from './controllers/story.controller.js';
 
 const PORT = process.env.PORT || 5000;
 const allowedOrigins = [
@@ -42,7 +43,12 @@ if (!fs.existsSync(uploadsDir)) {
 }
 
 // Middleware
-app.use(express.json({ limit: '25mb' }));
+// Story routes parse their own larger JSON body (video up to 50 MB, photo up to 15 MB)
+const defaultJsonParser = express.json({ limit: '25mb' });
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/stories')) return next();
+  return defaultJsonParser(req, res, next);
+});
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 app.use(
   cors({
@@ -121,7 +127,12 @@ const startServer = () => {
 
   connectDB()
     .then((connected) => {
-      if (connected) startScheduledMessageWorker();
+      if (connected) {
+        startScheduledMessageWorker();
+        // Remove expired story media files from disk (hourly)
+        setTimeout(runStoryFileCleanup, 60 * 1000);
+        setInterval(runStoryFileCleanup, 60 * 60 * 1000);
+      }
     })
     .catch((err) => {
       console.error('Startup DB connection error:', err.message);

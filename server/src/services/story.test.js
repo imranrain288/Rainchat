@@ -138,6 +138,35 @@ describe('Story validation & grouping service', () => {
     assert.equal(summary.myReaction, 'care');
   });
 
+  it('accepts photos up to 15 MB and videos up to 50 MB, with text position and filter', () => {
+    const bigImage = `data:image/jpeg;base64,${'A'.repeat(19_000_000)}`; // ~14 MB binary
+    const okImage = validateStoryPayload({
+      mediaType: 'image',
+      mediaUrl: bigImage,
+      filter: 'mono',
+      textOverlay: { text: 'Hi', x: 120, y: -4, scale: 5, color: '#fff' },
+    });
+    assert.equal(okImage.valid, true);
+    assert.equal(okImage.data.filter, 'mono');
+    assert.equal(okImage.data.textOverlay.x, 96);
+    assert.equal(okImage.data.textOverlay.y, 4);
+    assert.equal(okImage.data.textOverlay.scale, 2.6);
+
+    const tooBigImage = `data:image/jpeg;base64,${'A'.repeat(21_000_000)}`; // > 15 MB binary
+    assert.equal(validateStoryPayload({ mediaType: 'image', mediaUrl: tooBigImage }).valid, false);
+
+    const bigVideo = `data:video/mp4;base64,${'A'.repeat(60_000_000)}`; // ~45 MB binary
+    assert.equal(validateStoryPayload({ mediaType: 'video', mediaUrl: bigVideo, durationSeconds: 12 }).valid, true);
+
+    const tooBigVideo = `data:video/mp4;base64,${'A'.repeat(72_000_000)}`; // > 50 MB binary
+    assert.equal(validateStoryPayload({ mediaType: 'video', mediaUrl: tooBigVideo, durationSeconds: 12 }).valid, false);
+  });
+
+  it('falls back to no filter for unknown filter ids', () => {
+    const result = validateStoryPayload({ mediaType: 'image', mediaUrl: sampleImage, filter: 'bogus' });
+    assert.equal(result.data.filter, 'none');
+  });
+
   it('validates story comments', () => {
     assert.equal(validateStoryCommentText('Nice shot!').valid, true);
     assert.equal(validateStoryCommentText('   ').valid, false);
