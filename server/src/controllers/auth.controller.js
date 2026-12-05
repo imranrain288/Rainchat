@@ -4,14 +4,31 @@ import { Message } from '../models/Message.js';
 import { Conversation } from '../models/Conversation.js';
 import { Story } from '../models/Story.js';
 import { User } from '../models/User.js';
+import { DeviceLink } from '../models/DeviceLink.js';
+import { LinkedDevice } from '../models/LinkedDevice.js';
 import { sendPasswordResetOtpEmail } from '../services/email.service.js';
 import { io } from '../socket/socket.js';
 
 const getJwtSecret = () =>
   process.env.JWT_SECRET || 'super_secret_jwt_key_mern_messaging_2026_xyz!@#';
 
-const createToken = (userId) =>
-  jwt.sign({ id: userId }, getJwtSecret(), { expiresIn: '7d' });
+const createToken = (userId, deviceId) =>
+  jwt.sign({ id: userId, ...(deviceId ? { deviceId } : {}) }, getJwtSecret(), { expiresIn: '7d' });
+
+const getDeviceDetails = (req) => {
+  const deviceId = String(req.body?.deviceId || '').trim().slice(0, 128);
+  const deviceType = ['phone', 'tablet', 'laptop', 'desktop', 'browser'].includes(req.body?.deviceType)
+    ? req.body.deviceType : 'browser';
+  const fallbackName = deviceType === 'phone' ? 'Phone' : deviceType === 'laptop' ? 'Laptop' : deviceType === 'desktop' ? 'Desktop' : 'This browser';
+  return { deviceId, deviceType, name: String(req.body?.deviceName || fallbackName).trim().slice(0, 80) || fallbackName, userAgent: String(req.get('user-agent') || '').slice(0, 512) };
+};
+
+const registerDevice = async (userId, req) => {
+  const device = getDeviceDetails(req);
+  if (!device.deviceId) return null;
+  await LinkedDevice.findOneAndUpdate({ deviceId: device.deviceId }, { $set: { ...device, userId, lastActiveAt: new Date() } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  return device.deviceId;
+};
 
 const normalizePhoneInput = (rawPhone) => {
   if (typeof rawPhone !== 'string' || !rawPhone.trim()) return null;
@@ -130,7 +147,7 @@ export const signup = async (req, res) => {
     return res.status(201).json({
       success: true,
       user: userObj,
-      token: createToken(user._id),
+      token: createToken(user._id, await registerDevice(user._id, req)),
     });
   } catch (error) {
     if (error.code === 11000) {
@@ -175,15 +192,50 @@ export const login = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid credentials or password.' });
     }
 
+    const deviceId = await registerDevice(user._id, req);
     return res.status(200).json({
       success: true,
       user: publicUser(user),
-      token: createToken(user._id),
+      token: createToken(user._id, deviceId),
     });
   } catch (error) {
     console.error('Error in login:', error);
     return res.status(500).json({ success: false, message: 'Failed to log in.' });
   }
+};
+
+export const getLinkedDevices = async (req, res) => {
+  const devices = await LinkedDevice.find({ userId: req.user._id }).sort({ lastActiveAt: -1 }).lean();
+  return res.status(200).json({ success: true, devices, currentDeviceId: req.auth?.deviceId || '' });
+};
+
+export const createDeviceLinkCode = async (req, res) => {
+  const code = `${Math.random().toString(36).slice(2, 6)}-${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+  await DeviceLink.deleteMany({ userId: req.user._id });
+  await DeviceLink.create({ userId: req.user._id, code, expiresAt });
+  return res.status(201).json({ success: true, code, expiresAt: expiresAt.toISOString() });
+};
+
+export const linkDevice = async (req, res) => {
+  const code = String(req.body?.code || '').trim().toUpperCase();
+  if (!code) return res.status(400).json({ success: false, message: 'Enter the linking code.' });
+  const link = await DeviceLink.findOne({ code, expiresAt: { $gt: new Date() } });
+  if (!link) return res.status(400).json({ success: false, message: 'That linking code is invalid or has expired.' });
+  const user = await User.findById(link.userId);
+  if (!user) return res.status(404).json({ success: false, message: 'The account for this linking code was not found.' });
+  const deviceId = await registerDevice(user._id, req);
+  if (!deviceId) return res.status(400).json({ success: false, message: 'Could not identify this device. Try again.' });
+  await link.deleteOne();
+  return res.status(200).json({ success: true, user: publicUser(user), token: createToken(user._id, deviceId) });
+};
+
+export const unlinkDevice = async (req, res) => {
+  const device = await LinkedDevice.findOne({ _id: req.params.deviceId, userId: req.user._id });
+  if (!device) return res.status(404).json({ success: false, message: 'Linked device not found.' });
+  if (String(device.deviceId) === String(req.auth?.deviceId || '')) return res.status(400).json({ success: false, message: 'You cannot remove the device you are currently using.' });
+  await device.deleteOne();
+  return res.status(200).json({ success: true, message: 'Device unlinked.' });
 };
 
 export const getMe = (req, res) => {

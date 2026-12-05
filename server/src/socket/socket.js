@@ -85,7 +85,7 @@ io.on('connection', (socket) => {
     io.to(recipientRoom).emit(eventName, { ...signal, from: socket.data.userId });
   };
 
-  ['call:offer', 'call:answer', 'call:ice-candidate', 'call:decline', 'call:end', 'call:busy'].forEach((eventName) => {
+  ['call:offer', 'call:answer', 'call:ice-candidate', 'call:decline', 'call:end', 'call:busy', 'call:screen-share'].forEach((eventName) => {
     socket.on(eventName, (payload) => {
       relayCallSignal(eventName, payload)
         .catch((error) => console.error(`Failed to relay ${eventName}:`, error.message));

@@ -8,9 +8,11 @@ import { CallOverlay } from '../components/CallOverlay';
 export const DashboardPage = () => {
     const { selectedUser, setSelectedUser } = useChat();
     const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(true);
-    const [theme, setTheme] = useState(() => (
-        localStorage.getItem('theme') === 'light' ? 'light' : 'dark'
-    ));
+    const themeOptions = ['midnight', 'light', 'ocean', 'forest', 'rose', 'lavender'];
+    const [theme, setTheme] = useState(() => {
+        const savedTheme = localStorage.getItem('theme');
+        return themeOptions.includes(savedTheme) ? savedTheme : 'midnight';
+    });
     const [chatLightBg, setChatLightBg] = useState(
         () => localStorage.getItem('conversa_light_chat_bg') || '#E5D3AF'
     );
@@ -38,12 +40,12 @@ export const DashboardPage = () => {
     // Keep browser top toolbar matched to the header theme, while matching the bottom edge to the active view
     useEffect(() => {
         const isShowingChat = Boolean(selectedUser) && !isMobileSidebarOpen;
-        const headerBarColor = theme === 'light' ? '#ffffff' : '#101522';
+        const headerBarColor = theme === 'light' ? '#ffffff' : theme === 'ocean' ? '#082f49' : theme === 'forest' ? '#12372a' : theme === 'rose' ? '#4a1d32' : theme === 'lavender' ? '#30234e' : '#101522';
         let bottomSurfaceColor;
         if (theme === 'light') {
             bottomSurfaceColor = isShowingChat ? (chatLightBg || '#E5D3AF') : '#ffffff';
         } else {
-            bottomSurfaceColor = isShowingChat ? '#0a0d14' : '#101522';
+            bottomSurfaceColor = isShowingChat ? 'var(--bg-primary)' : 'var(--bg-secondary)';
         }
 
         document.documentElement.style.backgroundColor = bottomSurfaceColor;
@@ -105,7 +107,7 @@ export const DashboardPage = () => {
                 isMobileOpen={isMobileSidebarOpen || !selectedUser}
                 onSelectUser={handleSelectUser}
                 theme={theme}
-                onToggleTheme={() => setTheme((currentTheme) => currentTheme === 'dark' ? 'light' : 'dark')}
+                onSelectTheme={setTheme}
             />
 
             {/* Main Chat Area or Welcome Screen */}

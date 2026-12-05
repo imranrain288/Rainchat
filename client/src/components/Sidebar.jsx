@@ -9,8 +9,10 @@ import {
   Search,
   LogOut,
   Settings,
-  Sun,
-  Moon,
+  Palette,
+  Laptop,
+  Monitor,
+  Smartphone,
   UsersRound,
   UserPlus,
   Star,
@@ -18,8 +20,18 @@ import {
   Check,
   X,
 } from 'lucide-react';
+import { api } from '../services/api';
 
-export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) => {
+const CHAT_THEMES = [
+  { id: 'midnight', label: 'Midnight', colors: ['#101522', '#6366f1'] },
+  { id: 'light', label: 'Sand', colors: ['#ffffff', '#d49a38'] },
+  { id: 'ocean', label: 'Ocean', colors: ['#082f49', '#06b6d4'] },
+  { id: 'forest', label: 'Forest', colors: ['#12372a', '#34d399'] },
+  { id: 'rose', label: 'Rose', colors: ['#4a1d32', '#fb7185'] },
+  { id: 'lavender', label: 'Lavender', colors: ['#30234e', '#a78bfa'] },
+];
+
+export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onSelectTheme }) => {
   const { user, logout } = useAuth();
   const { users, createGroup } = useChat();
   const [searchQuery, setSearchQuery] = useState('');
@@ -33,6 +45,11 @@ export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) =>
   const [selectedMemberIds, setSelectedMemberIds] = useState([]);
   const [groupError, setGroupError] = useState('');
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const [isDevicesModalOpen, setIsDevicesModalOpen] = useState(false);
+  const [linkedDevices, setLinkedDevices] = useState([]);
+  const [currentDeviceId, setCurrentDeviceId] = useState('');
+  const [linkCode, setLinkCode] = useState('');
+  const [deviceError, setDeviceError] = useState('');
   const sidebarMenuRef = useRef(null);
 
   useEffect(() => {
@@ -75,6 +92,31 @@ export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) =>
       setCreatingGroup(false);
     }
   };
+
+  const openLinkedDevices = async () => {
+    setIsSidebarMenuOpen(false);
+    setIsDevicesModalOpen(true);
+    setDeviceError('');
+    try {
+      const [devicesResult, codeResult] = await Promise.all([api.getLinkedDevices(), api.createDeviceLinkCode()]);
+      setLinkedDevices(devicesResult.devices || []);
+      setCurrentDeviceId(devicesResult.currentDeviceId || '');
+      setLinkCode(codeResult.code || '');
+    } catch (error) {
+      setDeviceError(error.message || 'Could not load linked devices.');
+    }
+  };
+
+  const handleUnlinkDevice = async (deviceId) => {
+    try {
+      await api.unlinkDevice(deviceId);
+      setLinkedDevices((devices) => devices.filter((device) => device._id !== deviceId));
+    } catch (error) {
+      setDeviceError(error.message || 'Could not unlink this device.');
+    }
+  };
+
+  const DeviceIcon = ({ type }) => (type === 'phone' ? <Smartphone size={19} /> : type === 'desktop' ? <Monitor size={19} /> : <Laptop size={19} />);
 
   return (
     <aside className={`sidebar ${isMobileOpen ? '' : 'hidden-mobile'}`}>
@@ -157,17 +199,35 @@ export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) =>
 
                   <div className="sidebar-menu-divider" role="separator" />
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onToggleTheme();
-                      setIsSidebarMenuOpen(false);
-                    }}
-                  >
-                    {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-                    <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+                  <button type="button" role="menuitem" onClick={openLinkedDevices}>
+                    <Laptop size={16} />
+                    <span>Linked devices</span>
                   </button>
+
+                  <div className="theme-picker" role="group" aria-label="Chat theme">
+                    <div className="theme-picker-label"><Palette size={16} /><span>Theme</span></div>
+                    <div className="theme-options">
+                      {CHAT_THEMES.map((option) => {
+                        const isActive = theme === option.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            className={`theme-option ${isActive ? 'active' : ''}`}
+                            onClick={() => {
+                              onSelectTheme(option.id);
+                              setIsSidebarMenuOpen(false);
+                            }}
+                            aria-pressed={isActive}
+                          >
+                            <span className="theme-option-preview" style={{ background: `linear-gradient(135deg, ${option.colors[0]} 52%, ${option.colors[1]} 52%)` }} />
+                            <span>{option.label}</span>
+                            {isActive && <Check size={14} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     role="menuitem"
@@ -269,6 +329,32 @@ export const Sidebar = ({ isMobileOpen, onSelectUser, theme, onToggleTheme }) =>
               {creatingGroup ? 'Creating…' : 'Create group'}
             </button>
           </form>
+        </div>
+      )}
+      {isDevicesModalOpen && (
+        <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && setIsDevicesModalOpen(false)}>
+          <section className="modal-card linked-devices-modal" role="dialog" aria-modal="true" aria-labelledby="linked-devices-title">
+            <div className="modal-header">
+              <div><h2 id="linked-devices-title">Linked devices</h2><p>Use Conversa on your laptop, desktop, or phone.</p></div>
+              <button type="button" className="icon-btn" onClick={() => setIsDevicesModalOpen(false)} aria-label="Close linked devices"><X size={18} /></button>
+            </div>
+            <div className="link-code-card">
+              <span>Link a new device</span>
+              <strong>{linkCode || 'Loading…'}</strong>
+              <p>On the other device, choose “Link device” and enter this code. It expires in 5 minutes.</p>
+            </div>
+            <div className="linked-device-list">
+              {linkedDevices.map((device) => {
+                const isCurrent = device.deviceId === currentDeviceId;
+                return <div className="linked-device-row" key={device._id}>
+                  <DeviceIcon type={device.deviceType} />
+                  <div><strong>{device.name}</strong><span>{isCurrent ? 'This device' : `Last active ${new Date(device.lastActiveAt).toLocaleDateString()}`}</span></div>
+                  {!isCurrent && <button type="button" onClick={() => handleUnlinkDevice(device._id)}>Unlink</button>}
+                </div>;
+              })}
+            </div>
+            {deviceError && <p className="composer-error" role="alert">{deviceError}</p>}
+          </section>
         </div>
       )}
     </aside>

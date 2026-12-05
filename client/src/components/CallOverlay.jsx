@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Phone, PhoneOff, Video, VideoOff, LockKeyhole, UsersRound } from 'lucide-react';
+import { Mic, MicOff, MonitorOff, MonitorUp, Phone, PhoneOff, Video, VideoOff, LockKeyhole, UsersRound } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 
 export const CallOverlay = () => {
@@ -16,6 +16,11 @@ export const CallOverlay = () => {
     endCall,
     toggleMute,
     toggleCamera,
+    isScreenSharing,
+    remoteScreenSharer,
+    screenShareNotice,
+    startScreenShare,
+    stopScreenShare,
   } = useCall();
   const remoteVideoRef = useRef(null);
   const remoteAudioRef = useRef(null);
@@ -160,7 +165,7 @@ export const CallOverlay = () => {
         <>
           <video
             ref={setRemoteVideoNode}
-            className="call-remote-video"
+            className={`call-remote-video ${remoteScreenSharer ? 'screen-share-video' : ''}`}
             autoPlay
             playsInline
           />
@@ -182,6 +187,15 @@ export const CallOverlay = () => {
               )}
             </div>
           </div>
+
+          {(isScreenSharing || remoteScreenSharer) && (
+            <div className="screen-share-status" role="status">
+              <MonitorUp size={15} />
+              <span>{isScreenSharing ? 'You are sharing your screen' : `${remoteScreenSharer.name} is sharing a screen`}</span>
+            </div>
+          )}
+
+          {screenShareNotice && <div className="screen-share-notice" role="status">{screenShareNotice}</div>}
 
           <div className={`call-local-video-wrap ${!cameraEnabled ? 'camera-off' : ''}`}>
             <video
@@ -217,6 +231,15 @@ export const CallOverlay = () => {
               aria-label={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
             >
               {cameraEnabled ? <Video size={20} /> : <VideoOff size={20} />}
+            </button>
+            <button
+              type="button"
+              className={`call-control ${isScreenSharing ? 'is-sharing' : ''}`}
+              onClick={isScreenSharing ? () => stopScreenShare() : startScreenShare}
+              title={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+              aria-label={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+            >
+              {isScreenSharing ? <MonitorOff size={20} /> : <MonitorUp size={20} />}
             </button>
             <button
               type="button"

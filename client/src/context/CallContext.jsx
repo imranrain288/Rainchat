@@ -91,6 +91,11 @@ export const CallProvider = ({ children }) => {
   const [callError, setCallError] = useState('');
   const [isMuted, setIsMuted] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [screenStream, setScreenStream] = useState(null);
+  const [remoteScreenSharer, setRemoteScreenSharer] = useState(null);
+  const [screenShareNotice, setScreenShareNotice] = useState('');
+  const screenStreamRef = useRef(null);
+  const screenNoticeTimeoutRef = useRef(null);
   const callRef = useRef(null);
   const peerRef = useRef(null);
   const peersRef = useRef(new Map());
@@ -119,6 +124,13 @@ export const CallProvider = ({ children }) => {
     ringTimeoutRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
+    screenStreamRef.current?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    screenStreamRef.current = null;
+    setScreenStream(null);
+    setRemoteScreenSharer(null);
     pendingCandidatesRef.current = [];
     earlyCandidatesRef.current.clear();
     callRef.current = null;
@@ -376,6 +388,95 @@ export const CallProvider = ({ children }) => {
     setCameraEnabled(nextEnabled);
   }, [cameraEnabled]);
 
+  // ---- Screen sharing (swaps the outgoing video track on every peer; no renegotiation needed) ----
+  const supportsScreenShare = typeof navigator !== 'undefined'
+    && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
+  const showScreenShareNotice = useCallback((message) => {
+    setScreenShareNotice(message);
+    if (screenNoticeTimeoutRef.current) clearTimeout(screenNoticeTimeoutRef.current);
+    screenNoticeTimeoutRef.current = setTimeout(() => setScreenShareNotice(''), 5000);
+  }, []);
+
+  const emitScreenShareState = useCallback((sharing) => {
+    const activeCall = callRef.current;
+    if (!activeCall || !socket) return;
+    const targets = activeCall.isGroup && activeCall.direction === 'outgoing' && activeCall.onlineRecipients
+      ? activeCall.onlineRecipients.map((member) => String(member._id || member))
+      : [activeCall.peerId];
+    targets.forEach((to) => {
+      socket.emit('call:screen-share', {
+        to,
+        callId: activeCall.callId,
+        isGroup: Boolean(activeCall.isGroup),
+        sharing,
+      });
+    });
+  }, [socket]);
+
+  const stopScreenShare = useCallback((notify = true) => {
+    const sharedStream = screenStreamRef.current;
+    if (!sharedStream) return;
+    screenStreamRef.current = null;
+    sharedStream.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    const cameraTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+    peersRef.current.forEach((peer) => {
+      const sender = peer.getSenders().find((entry) => entry.track?.kind === 'video' || (!entry.track && cameraTrack));
+      if (sender && cameraTrack) {
+        sender.replaceTrack(cameraTrack).catch(() => {});
+      }
+    });
+    setScreenStream(null);
+    if (notify !== false) emitScreenShareState(false);
+  }, [emitScreenShareState]);
+
+  const startScreenShare = useCallback(async () => {
+    const activeCall = callRef.current;
+    if (!activeCall || activeCall.callType !== 'video' || activeCall.direction === 'incoming' || screenStreamRef.current) return;
+    if (!supportsScreenShare) {
+      showScreenShareNotice('Screen sharing is not supported on this device or browser. Try Chrome, Edge, or Firefox on a computer.');
+      return;
+    }
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 15, max: 30 } },
+        audio: false,
+      });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack || callRef.current?.callId !== activeCall.callId) {
+        displayStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      try { screenTrack.contentHint = 'detail'; } catch { /* optional hint */ }
+
+      let replacedCount = 0;
+      for (const peer of peersRef.current.values()) {
+        const sender = peer.getSenders().find((entry) => entry.track?.kind === 'video');
+        if (sender) {
+          await sender.replaceTrack(screenTrack);
+          replacedCount += 1;
+        }
+      }
+      if (!replacedCount) {
+        displayStream.getTracks().forEach((track) => track.stop());
+        showScreenShareNotice('Could not start sharing yet. Please wait until the call connects.');
+        return;
+      }
+
+      screenStreamRef.current = displayStream;
+      setScreenStream(displayStream);
+      // Browser's built-in "Stop sharing" button
+      screenTrack.onended = () => stopScreenShare(true);
+      emitScreenShareState(true);
+    } catch (error) {
+      if (error?.name === 'NotAllowedError' || error?.name === 'AbortError') return; // user cancelled the picker
+      showScreenShareNotice(error?.message || 'Could not start screen sharing.');
+    }
+  }, [emitScreenShareState, showScreenShareNotice, stopScreenShare, supportsScreenShare]);
+
   useEffect(() => {
     if (!socket) return undefined;
 
@@ -495,7 +596,21 @@ export const CallProvider = ({ children }) => {
       setCallError('That user is already on another call.');
     };
 
+    const handleScreenShare = ({ from, callId, sharing }) => {
+      if (callRef.current?.callId !== callId) return;
+      if (sharing) {
+        const sharer = users.find((entry) => String(entry._id) === String(from));
+        setRemoteScreenSharer({
+          id: String(from),
+          name: sharer?.fullName || callRef.current?.displayName || 'Participant',
+        });
+      } else {
+        setRemoteScreenSharer((prev) => (prev?.id === String(from) ? null : prev));
+      }
+    };
+
     socket.on('call:offer', handleOffer);
+    socket.on('call:screen-share', handleScreenShare);
     socket.on('call:answer', handleAnswer);
     socket.on('call:ice-candidate', handleCandidate);
     socket.on('call:decline', handleDecline);
@@ -504,6 +619,7 @@ export const CallProvider = ({ children }) => {
     socket.on('call:busy', handleBusy);
     return () => {
       socket.off('call:offer', handleOffer);
+      socket.off('call:screen-share', handleScreenShare);
       socket.off('call:answer', handleAnswer);
       socket.off('call:ice-candidate', handleCandidate);
       socket.off('call:decline', handleDecline);
@@ -547,7 +663,28 @@ export const CallProvider = ({ children }) => {
   useEffect(() => () => clearCall(false), [clearCall, user?._id]);
 
   return (
-    <CallContext.Provider value={{ call, localStream, remoteStream, callError, clearCallError: () => setCallError(''), isMuted, cameraEnabled, startCall, acceptCall, declineCall, endCall, toggleMute, toggleCamera }}>
+    <CallContext.Provider value={{
+      call,
+      localStream,
+      remoteStream,
+      callError,
+      clearCallError: () => setCallError(''),
+      isMuted,
+      cameraEnabled,
+      startCall,
+      acceptCall,
+      declineCall,
+      endCall,
+      toggleMute,
+      toggleCamera,
+      screenStream,
+      isScreenSharing: Boolean(screenStream),
+      remoteScreenSharer,
+      screenShareNotice,
+      supportsScreenShare,
+      startScreenShare,
+      stopScreenShare,
+    }}>
       {children}
     </CallContext.Provider>
   );

@@ -65,6 +65,11 @@ export const api = {
 
   deleteAccount: () => apiRequest('/auth/account', { method: 'DELETE' }),
 
+  getLinkedDevices: () => apiRequest('/auth/devices'),
+  createDeviceLinkCode: () => apiRequest('/auth/devices/link-code', { method: 'POST' }),
+  linkDevice: (deviceData) => apiRequest('/auth/devices/link', { method: 'POST', body: JSON.stringify(deviceData) }),
+  unlinkDevice: (deviceId) => apiRequest(`/auth/devices/${deviceId}`, { method: 'DELETE' }),
+
   // Users & Conversations
   getUsers: (search = '') =>
     apiRequest(`/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),

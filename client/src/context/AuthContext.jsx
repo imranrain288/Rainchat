@@ -6,6 +6,7 @@ import {
   resolveLocalPhoneAccount,
   saveLocalPhoneAccount,
 } from '../services/contacts.service';
+import { getDeviceInfo } from '../services/device.service';
 
 const AuthContext = createContext(null);
 const PREF_STORAGE_KEY = 'conversa_display_preference';
@@ -56,12 +57,12 @@ export const AuthProvider = ({ children }) => {
   const login = async (identifier, password) => {
     let data;
     try {
-      data = await api.login({ identifier, password });
+      data = await api.login({ identifier, password, ...getDeviceInfo() });
     } catch (primaryError) {
       if (looksLikePhoneIdentifier(identifier)) {
         const mappedIdentifier = resolveLocalPhoneAccount(identifier);
         if (mappedIdentifier) {
-          data = await api.login({ identifier: mappedIdentifier, password });
+          data = await api.login({ identifier: mappedIdentifier, password, ...getDeviceInfo() });
         } else {
           throw primaryError;
         }
@@ -87,7 +88,7 @@ export const AuthProvider = ({ children }) => {
 
   const signup = async (userData) => {
     const normalizedPhone = userData?.phone ? normalizePhone(userData.phone) : '';
-    const payload = normalizedPhone ? { ...userData, phone: normalizedPhone } : userData;
+    const payload = { ...(normalizedPhone ? { ...userData, phone: normalizedPhone } : userData), ...getDeviceInfo() };
     const data = await api.signup(payload);
     if (data.success) {
       if (normalizedPhone && (data.user?.email || userData?.email || data.user?.username)) {
@@ -97,6 +98,18 @@ export const AuthProvider = ({ children }) => {
         ...data.user,
         ...(normalizedPhone && !data.user?.phone ? { phone: normalizedPhone } : {}),
       });
+      setUser(merged);
+      setToken(data.token);
+      localStorage.setItem('token', data.token);
+      localStorage.setItem('user', JSON.stringify(merged));
+    }
+    return data;
+  };
+
+  const linkDevice = async (code) => {
+    const data = await api.linkDevice({ code, ...getDeviceInfo() });
+    if (data.success) {
+      const merged = withSavedPreference(data.user);
       setUser(merged);
       setToken(data.token);
       localStorage.setItem('token', data.token);
@@ -165,6 +178,7 @@ export const AuthProvider = ({ children }) => {
         isAuthenticated: !!user && !!token,
         login,
         signup,
+        linkDevice,
         logout,
         updateProfile,
         deleteAccount,

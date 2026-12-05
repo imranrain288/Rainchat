@@ -12,11 +12,12 @@ import {
   AlertCircle,
   CheckCircle2,
   KeyRound,
+  Laptop,
   RefreshCw,
 } from 'lucide-react';
 
 export const LoginPage = ({ onSwitchToSignup }) => {
-  const { login } = useAuth();
+  const { login, linkDevice } = useAuth();
 
   // Mode: 'login' | 'forgot-request' | 'forgot-reset'
   const [view, setView] = useState('login');
@@ -38,6 +39,7 @@ export const LoginPage = ({ onSwitchToSignup }) => {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [resending, setResending] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [linkCode, setLinkCode] = useState('');
 
   // Countdown timer for resend OTP
   useEffect(() => {
@@ -66,6 +68,20 @@ export const LoginPage = ({ onSwitchToSignup }) => {
       await login(identifier, password);
     } catch (err) {
       setError(err.message || 'Failed to sign in. Please verify your credentials.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLinkDeviceSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!linkCode.trim()) return setError('Enter the linking code shown on your other device.');
+    try {
+      setLoading(true);
+      await linkDevice(linkCode);
+    } catch (err) {
+      setError(err.message || 'Could not link this device.');
     } finally {
       setLoading(false);
     }
@@ -307,6 +323,24 @@ export const LoginPage = ({ onSwitchToSignup }) => {
                 Create account
               </button>
             </div>
+            <button type="button" className="link-device-auth-btn" onClick={() => { setError(''); setView('link-device'); }}>
+              <Laptop size={16} /> Link this laptop, desktop, or phone
+            </button>
+          </>
+        )}
+
+        {view === 'link-device' && (
+          <>
+            <button type="button" className="auth-back-btn" onClick={() => { setError(''); setView('login'); }}><ArrowLeft size={16} /><span>Back to sign in</span></button>
+            <h2 className="auth-title">Link this device</h2>
+            <p className="auth-subtitle">On a signed-in device, open Menu → Linked devices and enter the displayed code here.</p>
+            <form onSubmit={handleLinkDeviceSubmit}>
+              <div className="form-group">
+                <label className="form-label" htmlFor="link-device-code">Linking code</label>
+                <div className="input-container"><KeyRound className="input-icon" size={18} /><input id="link-device-code" className="text-input" placeholder="ABCD-EFGH" value={linkCode} onChange={(e) => setLinkCode(e.target.value.toUpperCase())} autoCapitalize="characters" required /></div>
+              </div>
+              <button type="submit" className="btn-primary" disabled={loading}>{loading ? 'Linking…' : 'Link device'}</button>
+            </form>
           </>
         )}
 

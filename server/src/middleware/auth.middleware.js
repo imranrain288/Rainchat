@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
+import { LinkedDevice } from '../models/LinkedDevice.js';
 
 const getJwtSecret = () =>
   process.env.JWT_SECRET || 'super_secret_jwt_key_mern_messaging_2026_xyz!@#';
@@ -22,6 +23,7 @@ export const protectRoute = async (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, getJwtSecret());
+    req.auth = decoded;
 
     const user = await User.findById(decoded.id).select('-password -blockedUsers');
     if (!user) {
@@ -29,6 +31,13 @@ export const protectRoute = async (req, res, next) => {
         success: false,
         message: 'User belonging to this token no longer exists.',
       });
+    }
+
+    if (decoded.deviceId) {
+      const linkedDevice = await LinkedDevice.exists({ userId: user._id, deviceId: decoded.deviceId });
+      if (!linkedDevice) {
+        return res.status(401).json({ success: false, message: 'This device has been unlinked.' });
+      }
     }
 
     req.user = user;
