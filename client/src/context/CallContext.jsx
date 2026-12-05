@@ -91,6 +91,7 @@ export const CallProvider = ({ children }) => {
   const [callError, setCallError] = useState('');
   const [isMuted, setIsMuted] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [cameraFacingMode, setCameraFacingMode] = useState('user');
   const [screenStream, setScreenStream] = useState(null);
   const [remoteScreenSharer, setRemoteScreenSharer] = useState(null);
   const [screenShareNotice, setScreenShareNotice] = useState('');
@@ -139,6 +140,7 @@ export const CallProvider = ({ children }) => {
     setRemoteStream(null);
     setIsMuted(false);
     setCameraEnabled(true);
+    setCameraFacingMode('user');
   }, [socket]);
 
   const makePeerConnection = useCallback((activeCall, stream, mediaKey, targetPeerId) => {
@@ -388,6 +390,45 @@ export const CallProvider = ({ children }) => {
     setCameraEnabled(nextEnabled);
   }, [cameraEnabled]);
 
+  // Replace only the video track, keeping the call and microphone uninterrupted.
+  // This works with both front/back mobile cameras and multiple desktop webcams.
+  const switchCamera = useCallback(async () => {
+    const activeCall = callRef.current;
+    const currentStream = localStreamRef.current;
+    if (!activeCall || activeCall.callType !== 'video' || !currentStream) return;
+
+    const nextFacingMode = cameraFacingMode === 'user' ? 'environment' : 'user';
+    let cameraStream;
+    try {
+      cameraStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: nextFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+      const nextVideoTrack = cameraStream.getVideoTracks()[0];
+      if (!nextVideoTrack) throw new Error('No camera is available.');
+      nextVideoTrack.enabled = cameraEnabled;
+
+      // Keep a screen share live; its track remains the one sent until sharing stops.
+      if (!screenStreamRef.current) {
+        await Promise.all([...peersRef.current.values()].map(async (peer) => {
+          const sender = peer.getSenders().find((entry) => entry.track?.kind === 'video');
+          if (sender) await sender.replaceTrack(nextVideoTrack);
+        }));
+      }
+
+      currentStream.getVideoTracks().forEach((track) => track.stop());
+      const nextLocalStream = new MediaStream([...currentStream.getAudioTracks(), nextVideoTrack]);
+      localStreamRef.current = nextLocalStream;
+      setLocalStream(nextLocalStream);
+      setCameraFacingMode(nextFacingMode);
+    } catch (error) {
+      cameraStream?.getTracks().forEach((track) => track.stop());
+      setCallError(error?.name === 'NotAllowedError'
+        ? 'Allow camera access to switch cameras.'
+        : error?.message || 'Could not switch cameras.');
+    }
+  }, [cameraEnabled, cameraFacingMode]);
+
   // ---- Screen sharing (swaps the outgoing video track on every peer; no renegotiation needed) ----
   const supportsScreenShare = typeof navigator !== 'undefined'
     && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
@@ -437,7 +478,7 @@ export const CallProvider = ({ children }) => {
     const activeCall = callRef.current;
     if (!activeCall || activeCall.callType !== 'video' || activeCall.direction === 'incoming' || screenStreamRef.current) return;
     if (!supportsScreenShare) {
-      showScreenShareNotice('Screen sharing is not supported on this device or browser. Try Chrome, Edge, or Firefox on a computer.');
+      showScreenShareNotice('Screen sharing is not supported by this browser. Try its latest version or another supported browser.');
       return;
     }
     try {
@@ -671,12 +712,14 @@ export const CallProvider = ({ children }) => {
       clearCallError: () => setCallError(''),
       isMuted,
       cameraEnabled,
+      cameraFacingMode,
       startCall,
       acceptCall,
       declineCall,
       endCall,
       toggleMute,
       toggleCamera,
+      switchCamera,
       screenStream,
       isScreenSharing: Boolean(screenStream),
       remoteScreenSharer,

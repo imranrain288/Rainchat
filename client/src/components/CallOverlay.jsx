@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, MonitorOff, MonitorUp, Phone, PhoneOff, Video, VideoOff, LockKeyhole, UsersRound } from 'lucide-react';
+import { Mic, MicOff, MonitorOff, MonitorUp, Phone, PhoneOff, Video, VideoOff, LockKeyhole, UsersRound, SwitchCamera, X } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 
 export const CallOverlay = () => {
@@ -16,6 +16,7 @@ export const CallOverlay = () => {
     endCall,
     toggleMute,
     toggleCamera,
+    switchCamera,
     isScreenSharing,
     remoteScreenSharer,
     screenShareNotice,
@@ -25,7 +26,11 @@ export const CallOverlay = () => {
   const remoteVideoRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const localVideoRef = useRef(null);
+  const expandedLocalVideoRef = useRef(null);
+  const dragStartRef = useRef(null);
   const [callDuration, setCallDuration] = useState(0);
+  const [localPreviewPosition, setLocalPreviewPosition] = useState(null);
+  const [isLocalVideoExpanded, setIsLocalVideoExpanded] = useState(false);
 
   // Live call duration timer starting upon acceptance/connection
   useEffect(() => {
@@ -82,6 +87,11 @@ export const CallOverlay = () => {
     }
   }, [localStream, bindVideoElement]);
 
+  const setExpandedLocalVideoNode = useCallback((node) => {
+    expandedLocalVideoRef.current = node;
+    if (node && localStream) bindVideoElement(node, localStream, { mute: true });
+  }, [localStream, bindVideoElement]);
+
   // Remote video stream binding & auto-play
   useEffect(() => {
     bindVideoElement(remoteVideoRef.current, remoteStream);
@@ -112,9 +122,11 @@ export const CallOverlay = () => {
   // Local video stream binding (re-runs on direction/status/camera changes so laptop/desktop webcams never stay black)
   useEffect(() => {
     bindVideoElement(localVideoRef.current, localStream, { mute: true });
+    bindVideoElement(expandedLocalVideoRef.current, localStream, { mute: true });
     if (!localStream) return undefined;
     const handleLocalTrackEvent = () => {
       bindVideoElement(localVideoRef.current, localStream, { mute: true });
+      bindVideoElement(expandedLocalVideoRef.current, localStream, { mute: true });
     };
     localStream.getTracks().forEach((track) => {
       track.addEventListener('unmute', handleLocalTrackEvent);
@@ -127,6 +139,45 @@ export const CallOverlay = () => {
       });
     };
   }, [localStream, call?.callType, call?.direction, call?.status, cameraEnabled, bindVideoElement]);
+
+  useEffect(() => {
+    setLocalPreviewPosition(null);
+    setIsLocalVideoExpanded(false);
+  }, [call?.callId]);
+
+  const beginPreviewDrag = (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    dragStartRef.current = {
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      left: rect.left,
+      top: rect.top,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const movePreviewDrag = (event) => {
+    const drag = dragStartRef.current;
+    if (!drag) return;
+    const deltaX = event.clientX - drag.pointerX;
+    const deltaY = event.clientY - drag.pointerY;
+    if (Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5) drag.moved = true;
+    const width = event.currentTarget.offsetWidth;
+    const height = event.currentTarget.offsetHeight;
+    setLocalPreviewPosition({
+      left: Math.min(Math.max(8, drag.left + deltaX), window.innerWidth - width - 8),
+      top: Math.min(Math.max(8, drag.top + deltaY), window.innerHeight - height - 8),
+    });
+  };
+
+  const endPreviewDrag = (event) => {
+    const moved = dragStartRef.current?.moved;
+    dragStartRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (!moved) setIsLocalVideoExpanded(true);
+  };
 
   // Remote audio binding for audio-only calls
   useEffect(() => {
@@ -197,7 +248,19 @@ export const CallOverlay = () => {
 
           {screenShareNotice && <div className="screen-share-notice" role="status">{screenShareNotice}</div>}
 
-          <div className={`call-local-video-wrap ${!cameraEnabled ? 'camera-off' : ''}`}>
+          <div
+            className={`call-local-video-wrap ${!cameraEnabled ? 'camera-off' : ''}`}
+            style={localPreviewPosition ? { left: localPreviewPosition.left, top: localPreviewPosition.top, right: 'auto' } : undefined}
+            onPointerDown={beginPreviewDrag}
+            onPointerMove={movePreviewDrag}
+            onPointerUp={endPreviewDrag}
+            onPointerCancel={endPreviewDrag}
+            title="Tap to expand. Drag to move."
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setIsLocalVideoExpanded(true); }}
+            aria-label="Your video. Tap to view full screen or drag to move"
+          >
             <video
               ref={setLocalVideoNode}
               className="call-local-video"
@@ -212,6 +275,14 @@ export const CallOverlay = () => {
               </div>
             )}
           </div>
+
+          {isLocalVideoExpanded && (
+            <div className="local-video-fullscreen" role="dialog" aria-modal="true" aria-label="Your full-screen video" onClick={() => setIsLocalVideoExpanded(false)}>
+              <video ref={setExpandedLocalVideoNode} className="local-video-fullscreen-feed" autoPlay muted playsInline />
+              <button type="button" className="local-video-fullscreen-close" onClick={() => setIsLocalVideoExpanded(false)} aria-label="Close full-screen video"><X size={22} /></button>
+              <span>Tap anywhere to return to the call</span>
+            </div>
+          )}
 
           <div className="video-call-controls-bar">
             <button
@@ -231,6 +302,15 @@ export const CallOverlay = () => {
               aria-label={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
             >
               {cameraEnabled ? <Video size={20} /> : <VideoOff size={20} />}
+            </button>
+            <button
+              type="button"
+              className="call-control"
+              onClick={switchCamera}
+              title="Switch front or back camera"
+              aria-label="Switch front or back camera"
+            >
+              <SwitchCamera size={20} />
             </button>
             <button
               type="button"
