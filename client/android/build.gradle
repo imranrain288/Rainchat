@@ -22,15 +22,8 @@ allprojects {
         google()
         mavenCentral()
     }
-    configurations.all {
-        resolutionStrategy {
-            force 'org.jetbrains.kotlin:kotlin-stdlib:2.1.20'
-            force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.1.20'
-            force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.1.20'
-        }
-    }
 }
 
-task clean(type: Delete) {
-    delete rootProject.buildDir
+tasks.register('clean', Delete) {
+    delete rootProject.layout.buildDirectory
 }
