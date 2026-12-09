@@ -1,7 +1,14 @@
 import { User } from '../models/User.js';
 import { Message } from '../models/Message.js';
 import { Conversation } from '../models/Conversation.js';
-import { getUserRoom, io } from '../socket/socket.js';
+import {
+  getUserRoom,
+  io,
+  registerBackgroundStream,
+  unregisterBackgroundStream,
+  getPendingCallForUser,
+  declinePendingCallFromBackground,
+} from '../socket/socket.js';
 
 const getOrCreateConversation = async (userId, otherUserId) => {
   let conversation = await Conversation.findOne({
@@ -531,4 +538,64 @@ export const removeContact = async (req, res) => {
     console.error('Error in removeContact:', error);
     return res.status(500).json({ success: false, message: 'Failed to remove contact.' });
   }
+};
+
+// @desc Keep user marked online and receive incoming call wakeups while app is closed (Android background service)
+// @route GET /api/users/presence/stream
+export const streamBackgroundPresence = (req, res) => {
+  const userId = req.user._id.toString();
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ userId, online: true })}\n\n`);
+  registerBackgroundStream(userId, res);
+
+  // Keep NAT / proxy / mobile data connection alive every 20s
+  const heartbeat = setInterval(() => {
+    try {
+      if (!res.writableEnded) {
+        res.write(': ping\n\n');
+      }
+    } catch {
+      clearInterval(heartbeat);
+    }
+  }, 20_000);
+
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    unregisterBackgroundStream(userId, res);
+    try {
+      if (!res.writableEnded) res.end();
+    } catch {
+      // Ignore already ended response
+    }
+  };
+
+  req.on('close', cleanup);
+  req.on('error', cleanup);
+};
+
+// @desc Fetch any active incoming call waiting for this user after waking from background
+// @route GET /api/users/presence/pending-call
+export const getPendingBackgroundCall = (req, res) => {
+  const pending = getPendingCallForUser(req.user._id);
+  return res.status(200).json({
+    success: true,
+    pendingCall: pending,
+  });
+};
+
+// @desc Decline an incoming background call directly from Android notification action
+// @route POST /api/users/presence/decline-call
+export const declineBackgroundCall = (req, res) => {
+  const { callId } = req.body || {};
+  const declined = declinePendingCallFromBackground(req.user._id, callId || null);
+  return res.status(200).json({
+    success: true,
+    declined,
+  });
 };

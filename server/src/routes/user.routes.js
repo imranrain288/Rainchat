@@ -12,12 +12,18 @@ import {
 	getContacts,
 	addContact,
 	removeContact,
+	streamBackgroundPresence,
+	getPendingBackgroundCall,
+	declineBackgroundCall,
 } from '../controllers/user.controller.js';
 import { protectRoute } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
 
 router.get('/', protectRoute, getUsersForSidebar);
+router.get('/presence/stream', protectRoute, streamBackgroundPresence);
+router.get('/presence/pending-call', protectRoute, getPendingBackgroundCall);
+router.post('/presence/decline-call', protectRoute, declineBackgroundCall);
 router.get('/contacts', protectRoute, getContacts);
 router.post('/contacts', protectRoute, addContact);
 router.delete('/contacts/:contactId', protectRoute, removeContact);

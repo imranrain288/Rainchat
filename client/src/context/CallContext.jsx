@@ -3,6 +3,7 @@ import { useAuth } from './AuthContext';
 import { useChat } from './ChatContext';
 import { useSocket } from './SocketContext';
 import { useEncryption } from './EncryptionContext';
+import { api } from '../services/api';
 import {
   unlockCallAudio,
   requestCallNotificationPermission,
@@ -10,6 +11,11 @@ import {
   startOutgoingRingback,
   stopCallAlerts,
 } from '../services/callAudio.service';
+import {
+  supportsAndroidNativeScreenShare,
+  startAndroidNativeScreenShare,
+  stopAndroidNativeScreenShare,
+} from '../services/androidScreenShare.service';
 
 const CallContext = createContext(null);
 
@@ -130,6 +136,7 @@ export const CallProvider = ({ children }) => {
       track.stop();
     });
     screenStreamRef.current = null;
+    stopAndroidNativeScreenShare();
     setScreenStream(null);
     setRemoteScreenSharer(null);
     pendingCandidatesRef.current = [];
@@ -324,7 +331,14 @@ export const CallProvider = ({ children }) => {
       const peer = makePeerConnection(nextCall, stream, mediaKey, target._id);
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
-      socket?.emit('call:offer', { to: target._id, callId: nextCall.callId, callType, offer, wrappedMediaKey });
+      socket?.emit('call:offer', {
+        to: target._id,
+        callId: nextCall.callId,
+        callType,
+        callerName: user?.fullName || 'Conversa user',
+        offer,
+        wrappedMediaKey,
+      });
       ringTimeoutRef.current = setTimeout(async () => {
         if (callRef.current?.callId !== nextCall.callId) return;
         clearCall(true);
@@ -429,9 +443,11 @@ export const CallProvider = ({ children }) => {
     }
   }, [cameraEnabled, cameraFacingMode]);
 
-  // ---- Screen sharing (swaps the outgoing video track on every peer; no renegotiation needed) ----
-  const supportsScreenShare = typeof navigator !== 'undefined'
+  // ---- Screen sharing (swaps the outgoing video track on every peer; works on desktop browsers AND native Android) ----
+  const hasBrowserDisplayMedia = typeof navigator !== 'undefined'
     && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  const hasNativeAndroidScreenShare = supportsAndroidNativeScreenShare();
+  const supportsScreenShare = hasBrowserDisplayMedia || hasNativeAndroidScreenShare;
 
   const showScreenShareNotice = useCallback((message) => {
     setScreenShareNotice(message);
@@ -463,6 +479,7 @@ export const CallProvider = ({ children }) => {
       track.onended = null;
       track.stop();
     });
+    stopAndroidNativeScreenShare();
     const cameraTrack = localStreamRef.current?.getVideoTracks()[0] || null;
     peersRef.current.forEach((peer) => {
       const sender = peer.getSenders().find((entry) => entry.track?.kind === 'video' || (!entry.track && cameraTrack));
@@ -478,14 +495,16 @@ export const CallProvider = ({ children }) => {
     const activeCall = callRef.current;
     if (!activeCall || activeCall.callType !== 'video' || activeCall.direction === 'incoming' || screenStreamRef.current) return;
     if (!supportsScreenShare) {
-      showScreenShareNotice('Screen sharing is not supported by this browser. Try its latest version or another supported browser.');
+      showScreenShareNotice('Screen sharing requires Chrome, Edge, or Firefox on desktop, or the Conversa Android app.');
       return;
     }
     try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 15, max: 30 } },
-        audio: false,
-      });
+      const displayStream = hasBrowserDisplayMedia
+        ? await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: { ideal: 15, max: 30 } },
+            audio: false,
+          })
+        : await startAndroidNativeScreenShare();
       const screenTrack = displayStream.getVideoTracks()[0];
       if (!screenTrack || callRef.current?.callId !== activeCall.callId) {
         displayStream.getTracks().forEach((track) => track.stop());
@@ -516,7 +535,7 @@ export const CallProvider = ({ children }) => {
       if (error?.name === 'NotAllowedError' || error?.name === 'AbortError') return; // user cancelled the picker
       showScreenShareNotice(error?.message || 'Could not start screen sharing.');
     }
-  }, [emitScreenShareState, showScreenShareNotice, stopScreenShare, supportsScreenShare]);
+  }, [emitScreenShareState, hasBrowserDisplayMedia, showScreenShareNotice, stopScreenShare, supportsScreenShare]);
 
   useEffect(() => {
     if (!socket) return undefined;
@@ -658,7 +677,31 @@ export const CallProvider = ({ children }) => {
     socket.on('call:end', handleEnd);
     socket.on('call:unavailable', handleUnavailable);
     socket.on('call:busy', handleBusy);
+
+    // Check if an incoming call was buffered while waking up from Android background notification
+    const syncPendingBackgroundCall = async () => {
+      if (callRef.current) return;
+      try {
+        const res = await api.getPendingBackgroundCall();
+        const pending = res?.pendingCall;
+        if (!pending?.offerPayload || callRef.current) return;
+        handleOffer(pending.offerPayload);
+        (pending.candidates || []).forEach((candidate) => {
+          handleCandidate({
+            from: pending.offerPayload.from,
+            callId: pending.offerPayload.callId,
+            candidate,
+          });
+        });
+      } catch {
+        // Ignore when offline or backend endpoint not yet deployed
+      }
+    };
+    syncPendingBackgroundCall();
+    socket.on('connect', syncPendingBackgroundCall);
+
     return () => {
+      socket.off('connect', syncPendingBackgroundCall);
       socket.off('call:offer', handleOffer);
       socket.off('call:screen-share', handleScreenShare);
       socket.off('call:answer', handleAnswer);
@@ -685,6 +728,16 @@ export const CallProvider = ({ children }) => {
     }
 
     if (call.direction === 'incoming' && call.status === 'incoming') {
+      // If user tapped "Answer" directly on the Android background call notification, auto-answer immediately
+      try {
+        const autoAnswerId = window.ConversaNative?.getPendingAutoAnswerCallId?.();
+        if (autoAnswerId && autoAnswerId === call.callId) {
+          acceptCall();
+          return undefined;
+        }
+      } catch {
+        // Ignore bridge errors
+      }
       startIncomingCallAlert({
         callerName: call.displayName,
         callType: call.callType,

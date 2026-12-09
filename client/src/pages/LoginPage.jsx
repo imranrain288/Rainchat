@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import jsQR from 'jsqr';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
+import { parseLinkCodeFromQrPayload } from '../services/chatTheme.service';
 import {
   MessageSquare,
   Mail,
@@ -14,6 +16,9 @@ import {
   KeyRound,
   Laptop,
   RefreshCw,
+  QrCode,
+  Camera,
+  X,
 } from 'lucide-react';
 
 export const LoginPage = ({ onSwitchToSignup }) => {
@@ -40,6 +45,128 @@ export const LoginPage = ({ onSwitchToSignup }) => {
   const [resending, setResending] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [linkCode, setLinkCode] = useState('');
+  const [isScanningQr, setIsScanningQr] = useState(false);
+  const [qrScanError, setQrScanError] = useState('');
+  const qrVideoRef = useRef(null);
+  const qrCanvasRef = useRef(null);
+  const qrStreamRef = useRef(null);
+  const qrScanIntervalRef = useRef(null);
+  const hasAutoLinkedRef = useRef(false);
+
+  const stopQrScanner = useCallback(() => {
+    if (qrScanIntervalRef.current) {
+      clearInterval(qrScanIntervalRef.current);
+      qrScanIntervalRef.current = null;
+    }
+    if (qrStreamRef.current) {
+      qrStreamRef.current.getTracks().forEach((track) => track.stop());
+      qrStreamRef.current = null;
+    }
+    if (qrVideoRef.current) {
+      qrVideoRef.current.srcObject = null;
+    }
+    setIsScanningQr(false);
+  }, []);
+
+  const submitLinkCode = useCallback(async (rawCode) => {
+    const cleaned = parseLinkCodeFromQrPayload(rawCode) || String(rawCode || '').trim().toUpperCase();
+    if (!cleaned) {
+      setError('Enter the linking code shown on your other device.');
+      return;
+    }
+    setError('');
+    setLinkCode(cleaned);
+    try {
+      setLoading(true);
+      await linkDevice(cleaned);
+    } catch (err) {
+      setError(err.message || 'Could not link this device.');
+    } finally {
+      setLoading(false);
+    }
+  }, [linkDevice]);
+
+  // Auto-link when opened via a scanned QR URL (?linkCode=ABCD-EFGH)
+  useEffect(() => {
+    if (hasAutoLinkedRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const paramCode = params.get('linkCode') || params.get('code');
+    if (!paramCode) return;
+    const parsed = parseLinkCodeFromQrPayload(paramCode);
+    if (!parsed) return;
+
+    hasAutoLinkedRef.current = true;
+    setView('link-device');
+    setLinkCode(parsed);
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {
+      // Ignore history errors in restricted WebViews
+    }
+    submitLinkCode(parsed);
+  }, [submitLinkCode]);
+
+  // Stop camera whenever leaving link-device view or unmounting
+  useEffect(() => {
+    if (view !== 'link-device') {
+      stopQrScanner();
+    }
+    return () => stopQrScanner();
+  }, [view, stopQrScanner]);
+
+  const startQrScanner = async () => {
+    setQrScanError('');
+    setError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setQrScanError('Camera access is not available on this device. Please type the linking code below.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      qrStreamRef.current = stream;
+      setIsScanningQr(true);
+
+      setTimeout(() => {
+        const video = qrVideoRef.current;
+        if (!video || !qrStreamRef.current) return;
+        video.srcObject = qrStreamRef.current;
+        video.play().catch(() => {});
+
+        qrScanIntervalRef.current = setInterval(() => {
+          if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+          const canvas = qrCanvasRef.current;
+          if (!canvas) return;
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return;
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const qrResult = jsQR(imageData.data, imageData.width, imageData.height, {
+            inversionAttempts: 'dontInvert',
+          });
+          if (qrResult?.data) {
+            const parsedCode = parseLinkCodeFromQrPayload(qrResult.data);
+            if (parsedCode) {
+              stopQrScanner();
+              submitLinkCode(parsedCode);
+            }
+          }
+        }, 250);
+      }, 60);
+    } catch (err) {
+      stopQrScanner();
+      setQrScanError(
+        err?.name === 'NotAllowedError'
+          ? 'Camera permission was denied. Allow camera access or enter the linking code manually.'
+          : 'Unable to open camera for QR scanning. Enter the linking code manually below.'
+      );
+    }
+  };
 
   // Countdown timer for resend OTP
   useEffect(() => {
@@ -75,16 +202,7 @@ export const LoginPage = ({ onSwitchToSignup }) => {
 
   const handleLinkDeviceSubmit = async (e) => {
     e.preventDefault();
-    setError('');
-    if (!linkCode.trim()) return setError('Enter the linking code shown on your other device.');
-    try {
-      setLoading(true);
-      await linkDevice(linkCode);
-    } catch (err) {
-      setError(err.message || 'Could not link this device.');
-    } finally {
-      setLoading(false);
-    }
+    await submitLinkCode(linkCode);
   };
 
   // Handle Forgot Password - Request OTP Email
@@ -331,9 +449,38 @@ export const LoginPage = ({ onSwitchToSignup }) => {
 
         {view === 'link-device' && (
           <>
-            <button type="button" className="auth-back-btn" onClick={() => { setError(''); setView('login'); }}><ArrowLeft size={16} /><span>Back to sign in</span></button>
+            <button type="button" className="auth-back-btn" onClick={() => { stopQrScanner(); setError(''); setQrScanError(''); setView('login'); }}><ArrowLeft size={16} /><span>Back to sign in</span></button>
             <h2 className="auth-title">Link this device</h2>
-            <p className="auth-subtitle">On a signed-in device, open Menu → Linked devices and enter the displayed code here.</p>
+            <p className="auth-subtitle">On a signed-in device, open Menu → Linked devices, then scan the QR code or enter the code below.</p>
+            <div className="qr-scanner-section">
+              {!isScanningQr ? (
+                <button
+                  type="button"
+                  className="qr-scan-toggle-btn"
+                  onClick={startQrScanner}
+                  disabled={loading}
+                >
+                  <QrCode size={17} />
+                  <span>Scan QR code with camera</span>
+                </button>
+              ) : (
+                <div className="qr-scanner-panel">
+                  <div className="qr-scanner-header">
+                    <span><Camera size={14} /> Point camera at the QR code</span>
+                    <button type="button" className="qr-scanner-close-btn" onClick={stopQrScanner} aria-label="Stop QR scanner">
+                      <X size={15} />
+                    </button>
+                  </div>
+                  <div className="qr-scanner-viewport">
+                    <video ref={qrVideoRef} playsInline muted className="qr-scanner-video" />
+                    <div className="qr-scanner-frame" aria-hidden="true" />
+                  </div>
+                  <canvas ref={qrCanvasRef} style={{ display: 'none' }} />
+                </div>
+              )}
+              {qrScanError && <p className="qr-scanner-error" role="alert">{qrScanError}</p>}
+            </div>
+            <div className="qr-link-divider"><span>or enter code manually</span></div>
             <form onSubmit={handleLinkDeviceSubmit}>
               <div className="form-group">
                 <label className="form-label" htmlFor="link-device-code">Linking code</label>

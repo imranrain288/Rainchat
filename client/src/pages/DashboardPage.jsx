@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { WifiOff } from 'lucide-react';
 import { useChat } from '../context/ChatContext';
 import { Sidebar } from '../components/Sidebar';
 import { ChatWindow } from '../components/ChatWindow';
 import { EmptyChat } from '../components/EmptyChat';
 import { CallOverlay } from '../components/CallOverlay';
+import { getChatThemeById, getSavedChatThemeId } from '../services/chatTheme.service';
 
 export const DashboardPage = () => {
     const { selectedUser, setSelectedUser } = useChat();
@@ -13,9 +15,24 @@ export const DashboardPage = () => {
         const savedTheme = localStorage.getItem('theme');
         return themeOptions.includes(savedTheme) ? savedTheme : 'midnight';
     });
-    const [chatLightBg, setChatLightBg] = useState(
-        () => localStorage.getItem('conversa_light_chat_bg') || '#E5D3AF'
+    const [activeChatThemeId, setActiveChatThemeId] = useState(
+        () => getSavedChatThemeId(selectedUser?._id)
     );
+    const activeChatTheme = getChatThemeById(activeChatThemeId);
+    const [isOffline, setIsOffline] = useState(
+        () => typeof navigator !== 'undefined' && navigator.onLine === false
+    );
+
+    useEffect(() => {
+        const handleOffline = () => setIsOffline(true);
+        const handleOnline = () => setIsOffline(false);
+        window.addEventListener('offline', handleOffline);
+        window.addEventListener('online', handleOnline);
+        return () => {
+            window.removeEventListener('offline', handleOffline);
+            window.removeEventListener('online', handleOnline);
+        };
+    }, []);
 
     useEffect(() => {
         document.documentElement.dataset.theme = theme;
@@ -23,19 +40,23 @@ export const DashboardPage = () => {
     }, [theme]);
 
     useEffect(() => {
-        if (chatLightBg) {
-            document.documentElement.style.setProperty('--chat-light-bg', chatLightBg);
-        }
-    }, [chatLightBg]);
+        setActiveChatThemeId(getSavedChatThemeId(selectedUser?._id));
+    }, [selectedUser?._id]);
 
     useEffect(() => {
-        const handleBgChange = (event) => {
-            const nextBg = event?.detail || localStorage.getItem('conversa_light_chat_bg') || '#E5D3AF';
-            setChatLightBg(nextBg);
+        if (activeChatTheme?.light?.bg) {
+            document.documentElement.style.setProperty('--chat-light-bg', activeChatTheme.light.bg);
+        }
+    }, [activeChatTheme]);
+
+    useEffect(() => {
+        const handleThemeChange = (event) => {
+            const nextThemeId = event?.detail?.themeId || getSavedChatThemeId(selectedUser?._id);
+            setActiveChatThemeId(nextThemeId);
         };
-        window.addEventListener('conversa-chat-bg-change', handleBgChange);
-        return () => window.removeEventListener('conversa-chat-bg-change', handleBgChange);
-    }, []);
+        window.addEventListener('conversa-chat-theme-change', handleThemeChange);
+        return () => window.removeEventListener('conversa-chat-theme-change', handleThemeChange);
+    }, [selectedUser?._id]);
 
     // Keep browser top toolbar matched to the header theme, while matching the bottom edge to the active view
     useEffect(() => {
@@ -43,9 +64,11 @@ export const DashboardPage = () => {
         const headerBarColor = theme === 'light' ? '#ffffff' : theme === 'ocean' ? '#082f49' : theme === 'forest' ? '#12372a' : theme === 'rose' ? '#4a1d32' : theme === 'lavender' ? '#30234e' : '#101522';
         let bottomSurfaceColor;
         if (theme === 'light') {
-            bottomSurfaceColor = isShowingChat ? (chatLightBg || '#E5D3AF') : '#ffffff';
+            bottomSurfaceColor = isShowingChat ? (activeChatTheme.light.bg || '#E5D3AF') : '#ffffff';
         } else {
-            bottomSurfaceColor = isShowingChat ? 'var(--bg-primary)' : 'var(--bg-secondary)';
+            bottomSurfaceColor = isShowingChat
+                ? (activeChatTheme.id !== 'default' ? activeChatTheme.dark.bg : 'var(--bg-primary)')
+                : 'var(--bg-secondary)';
         }
 
         document.documentElement.style.backgroundColor = bottomSurfaceColor;
@@ -63,7 +86,7 @@ export const DashboardPage = () => {
             document.documentElement.style.backgroundColor = '';
             document.body.style.backgroundColor = '';
         };
-    }, [theme, selectedUser, isMobileSidebarOpen, chatLightBg]);
+    }, [theme, selectedUser, isMobileSidebarOpen, activeChatTheme]);
 
     useEffect(() => {
         const handleAndroidBack = () => {
@@ -102,6 +125,12 @@ export const DashboardPage = () => {
 
     return (
         <div className="dashboard-container">
+            {isOffline && (
+                <div className="app-offline-pill" role="status" aria-live="polite">
+                    <WifiOff size={13} />
+                    <span>Offline mode — showing saved chats</span>
+                </div>
+            )}
             {/* Sidebar with registered user conversation list */}
             <Sidebar
                 isMobileOpen={isMobileSidebarOpen || !selectedUser}

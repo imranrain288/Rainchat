@@ -1,6 +1,7 @@
 package com.imran.conversa;
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -10,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +22,8 @@ import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
@@ -29,6 +33,8 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int PERMISSION_REQUEST_CODE = 1001;
@@ -40,6 +46,9 @@ public class MainActivity extends BridgeActivity {
     private Ringtone activeRingtone;
     private Vibrator activeVibrator;
     private volatile boolean isInForeground = true;
+    private volatile String pendingAutoAnswerCallId = null;
+    private ActivityResultLauncher<Intent> screenCaptureLauncher;
+    private final AtomicBoolean screenFrameInFlight = new AtomicBoolean(false);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,6 +56,12 @@ public class MainActivity extends BridgeActivity {
 
         createCallNotificationChannel();
         requestNotificationPermissionIfNeeded();
+        captureLaunchCallIntent(getIntent());
+        setupNativeScreenCapture();
+
+        if (ConversaBackgroundService.hasCredentials(this)) {
+            ConversaBackgroundService.startServiceCompat(this);
+        }
 
         Bridge bridge = getBridge();
         if (bridge != null) {
@@ -99,6 +114,29 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureLaunchCallIntent(intent);
+    }
+
+    private void captureLaunchCallIntent(Intent intent) {
+        if (intent == null) return;
+        String autoAnswerId = intent.getStringExtra(ConversaBackgroundService.EXTRA_AUTO_ANSWER_CALL_ID);
+        if (autoAnswerId != null && !autoAnswerId.isEmpty()) {
+            pendingAutoAnswerCallId = autoAnswerId;
+            intent.removeExtra(ConversaBackgroundService.EXTRA_AUTO_ANSWER_CALL_ID);
+        }
+        // Dismiss background ringtone once user opens MainActivity
+        try {
+            Intent dismissIntent = new Intent(this, ConversaBackgroundService.class);
+            dismissIntent.setAction(ConversaBackgroundService.ACTION_DISMISS_CALL);
+            startService(dismissIntent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         isInForeground = true;
@@ -113,7 +151,91 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         stopNativeCallAlert();
+        ScreenCaptureService.setFrameListener(null);
+        stopAndroidScreenCaptureService();
         super.onDestroy();
+    }
+
+    private void setupNativeScreenCapture() {
+        screenCaptureLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                        Intent serviceIntent = new Intent(this, ScreenCaptureService.class);
+                        serviceIntent.setAction(ScreenCaptureService.ACTION_START);
+                        serviceIntent.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.getResultCode());
+                        serviceIntent.putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, result.getData());
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(serviceIntent);
+                            } else {
+                                startService(serviceIntent);
+                            }
+                        } catch (Exception e) {
+                            dispatchJs("window.__conversaOnAndroidScreenError && window.__conversaOnAndroidScreenError("
+                                    + JSONObject.quote("Could not start screen sharing service: " + e.getMessage()) + ");");
+                        }
+                    } else {
+                        dispatchJs("window.__conversaOnAndroidScreenCancelled && window.__conversaOnAndroidScreenCancelled();");
+                    }
+                }
+        );
+
+        ScreenCaptureService.setFrameListener(new ScreenCaptureService.FrameListener() {
+            @Override
+            public void onScreenCaptureStarted(int width, int height) {
+                dispatchJs("window.__conversaOnAndroidScreenStarted && window.__conversaOnAndroidScreenStarted("
+                        + width + "," + height + ");");
+            }
+
+            @Override
+            public void onScreenFrame(String base64Jpeg, int width, int height) {
+                if (!screenFrameInFlight.compareAndSet(false, true)) {
+                    return; // Drop frame if WebView is still drawing previous frame
+                }
+                runOnUiThread(() -> {
+                    WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                    if (webView == null) {
+                        screenFrameInFlight.set(false);
+                        return;
+                    }
+                    String js = "window.__conversaOnAndroidScreenFrame && window.__conversaOnAndroidScreenFrame('"
+                            + base64Jpeg + "'," + width + "," + height + ");";
+                    webView.evaluateJavascript(js, ignored -> screenFrameInFlight.set(false));
+                });
+            }
+
+            @Override
+            public void onScreenCaptureStopped() {
+                screenFrameInFlight.set(false);
+                dispatchJs("window.__conversaOnAndroidScreenStopped && window.__conversaOnAndroidScreenStopped();");
+            }
+
+            @Override
+            public void onScreenCaptureError(String message) {
+                screenFrameInFlight.set(false);
+                dispatchJs("window.__conversaOnAndroidScreenError && window.__conversaOnAndroidScreenError("
+                        + JSONObject.quote(message != null ? message : "Screen sharing failed.") + ");");
+            }
+        });
+    }
+
+    private void dispatchJs(String script) {
+        runOnUiThread(() -> {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                webView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
+    private void stopAndroidScreenCaptureService() {
+        try {
+            Intent stopIntent = new Intent(this, ScreenCaptureService.class);
+            stopIntent.setAction(ScreenCaptureService.ACTION_STOP);
+            stopService(stopIntent);
+        } catch (Exception ignored) {
+        }
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -295,6 +417,60 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void dismissIncomingCall() {
             stopNativeCallAlert();
+            try {
+                Intent dismissIntent = new Intent(MainActivity.this, ConversaBackgroundService.class);
+                dismissIntent.setAction(ConversaBackgroundService.ACTION_DISMISS_CALL);
+                startService(dismissIntent);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void startBackgroundPresence(String apiOrigin, String userId, String token) {
+            if (apiOrigin == null || apiOrigin.isEmpty() || token == null || token.isEmpty()) return;
+            ConversaBackgroundService.saveCredentials(getApplicationContext(), apiOrigin, userId, token);
+            ConversaBackgroundService.startServiceCompat(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void stopBackgroundPresence() {
+            ConversaBackgroundService.stopServiceCompat(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public String getPendingAutoAnswerCallId() {
+            String value = pendingAutoAnswerCallId;
+            pendingAutoAnswerCallId = null;
+            return value != null ? value : "";
+        }
+
+        @JavascriptInterface
+        public boolean supportsNativeScreenShare() {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP;
+        }
+
+        @JavascriptInterface
+        public void startNativeScreenShare() {
+            runOnUiThread(() -> {
+                try {
+                    MediaProjectionManager projectionManager =
+                            (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                    if (projectionManager == null || screenCaptureLauncher == null) {
+                        dispatchJs("window.__conversaOnAndroidScreenError && window.__conversaOnAndroidScreenError('Screen sharing is unavailable on this Android device.');");
+                        return;
+                    }
+                    Intent captureIntent = projectionManager.createScreenCaptureIntent();
+                    screenCaptureLauncher.launch(captureIntent);
+                } catch (Exception e) {
+                    dispatchJs("window.__conversaOnAndroidScreenError && window.__conversaOnAndroidScreenError("
+                            + JSONObject.quote("Could not request screen sharing permission: " + e.getMessage()) + ");");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopNativeScreenShare() {
+            stopAndroidScreenCaptureService();
         }
     }
 

@@ -163,9 +163,73 @@ export const ChatProvider = ({ children }) => {
     [getHiddenChatStorageKey, readHiddenChatIds]
   );
 
+  const getCachedUsersKey = useCallback(
+    () => (user?._id ? `conversa_cached_users_${user._id}` : null),
+    [user?._id]
+  );
+
+  const getCachedMessagesKey = useCallback(
+    (targetId) => (user?._id && targetId ? `conversa_cached_msgs_${user._id}_${targetId}` : null),
+    [user?._id]
+  );
+
+  const saveCachedMessages = useCallback(
+    (targetId, list) => {
+      const key = getCachedMessagesKey(targetId);
+      if (!key || !Array.isArray(list)) return;
+      try {
+        // Keep last 50 lightweight messages (skip huge inline base64 media to avoid quota errors)
+        const compact = list.slice(-50).map((m) => {
+          if (typeof m?.content === 'string' && m.content.startsWith('data:') && m.content.length > 50_000) {
+            return { ...m, content: '[Media unavailable offline]' };
+          }
+          return m;
+        });
+        localStorage.setItem(key, JSON.stringify(compact));
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [getCachedMessagesKey]
+  );
+
+  const readCachedMessages = useCallback(
+    (targetId) => {
+      const key = getCachedMessagesKey(targetId);
+      if (!key) return [];
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    },
+    [getCachedMessagesKey]
+  );
+
   // Fetch registered users with conversation snippet
   const loadUsers = useCallback(async (search = '', { silent = false } = {}) => {
     if (!user) return;
+    const cacheKey = getCachedUsersKey();
+
+    // Hydrate cached conversation list immediately when offline or before first fetch
+    if (!search && cacheKey && usersRef.current.length === 0) {
+      try {
+        const cached = JSON.parse(localStorage.getItem(cacheKey) || '[]');
+        if (Array.isArray(cached) && cached.length > 0) {
+          const hiddenIds = new Set(readHiddenChatIds());
+          setUsers(sortConversations(cached.filter((u) => !hiddenIds.has(String(u._id)))));
+        }
+      } catch {
+        // Ignore corrupt cache
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (!silent) setLoadingUsers(false);
+      return;
+    }
+
     try {
       if (!silent) setLoadingUsers(true);
       const res = await api.getUsers(search);
@@ -174,14 +238,22 @@ export const ChatProvider = ({ children }) => {
         const filtered = search && search.trim()
           ? res.users
           : res.users.filter((u) => !hiddenIds.has(String(u._id)));
-        setUsers(sortConversations(filtered));
+        const sorted = sortConversations(filtered);
+        setUsers(sorted);
+        if (!search && cacheKey) {
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify(sorted));
+          } catch {
+            // Ignore quota errors
+          }
+        }
       }
     } catch (err) {
       console.error('Failed to load registered users:', err);
     } finally {
       if (!silent) setLoadingUsers(false);
     }
-  }, [user, readHiddenChatIds]);
+  }, [user, readHiddenChatIds, getCachedUsersKey]);
 
   // Initial fetch & automatic background refresh of registered users
   useEffect(() => {
@@ -199,16 +271,19 @@ export const ChatProvider = ({ children }) => {
 
     const silentRefresh = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       loadUsers('', { silent: true });
     };
 
     const intervalId = setInterval(silentRefresh, 30000);
     window.addEventListener('focus', silentRefresh);
+    window.addEventListener('online', silentRefresh);
     document.addEventListener('visibilitychange', silentRefresh);
 
     return () => {
       clearInterval(intervalId);
       window.removeEventListener('focus', silentRefresh);
+      window.removeEventListener('online', silentRefresh);
       document.removeEventListener('visibilitychange', silentRefresh);
     };
   }, [user?._id, loadUsers]);
@@ -219,6 +294,10 @@ export const ChatProvider = ({ children }) => {
       return;
     }
     const localItems = getLocalScheduledMessagesForTarget(user?._id, targetId);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setScheduledMessages(localItems);
+      return;
+    }
     try {
       const res = await api.getScheduledMessages(targetId);
       if (res.success && Array.isArray(res.scheduledMessages)) {
@@ -246,7 +325,7 @@ export const ChatProvider = ({ children }) => {
     setScheduledMessages(localItems);
   }, [decryptMessage, user?._id]);
 
-  // Load messages when selectedUser changes
+  // Load messages when selectedUser changes (with offline cache fallback)
   useEffect(() => {
     if (!selectedUser?._id) {
       setMessages([]);
@@ -256,14 +335,25 @@ export const ChatProvider = ({ children }) => {
     if (encryptionStatus === 'loading') return;
 
     const loadConversationMessages = async () => {
+      const cached = readCachedMessages(selectedUser._id);
+      if (cached.length > 0) {
+        setMessages(cached);
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setLoadingMessages(false);
+        return;
+      }
+
       try {
-        setLoadingMessages(true);
+        if (cached.length === 0) setLoadingMessages(true);
         const res = await api.getMessages(selectedUser._id, selectedUser.isGroup);
         if (res.success) {
           const decryptedList = await Promise.all(res.messages.map(decryptMessage));
           const pollHydratedList = hydrateMessagesWithPolls(decryptedList);
           const convertedList = await applyPreferenceToMessages(pollHydratedList);
           setMessages(convertedList);
+          saveCachedMessages(selectedUser._id, convertedList);
 
           // Clear unread count for this user in sidebar list
           setUsers((prevUsers) =>
@@ -273,7 +363,7 @@ export const ChatProvider = ({ children }) => {
           );
         }
       } catch (err) {
-        console.error('Error fetching messages:', err);
+        console.error('Error fetching messages (using cache if available):', err);
       } finally {
         setLoadingMessages(false);
       }
@@ -281,6 +371,12 @@ export const ChatProvider = ({ children }) => {
 
     loadConversationMessages();
     loadScheduledMessages(selectedUser._id);
+
+    const handleReconnect = () => {
+      loadConversationMessages();
+    };
+    window.addEventListener('online', handleReconnect);
+    return () => window.removeEventListener('online', handleReconnect);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedUser?._id, selectedUser?.isGroup, encryptionStatus, decryptMessage, loadScheduledMessages]);
 

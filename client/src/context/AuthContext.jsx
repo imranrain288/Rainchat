@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { api } from '../services/api';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { api, API_ORIGIN } from '../services/api';
 import {
   looksLikePhoneIdentifier,
   normalizePhone,
@@ -30,29 +30,87 @@ export const AuthProvider = ({ children }) => {
     }
   });
   const [token, setToken] = useState(() => localStorage.getItem('token') || null);
-  const [loading, setLoading] = useState(true);
+  // If we already have a cached user + token, open the app immediately (even when offline)
+  const [loading, setLoading] = useState(() => {
+    const savedToken = localStorage.getItem('token');
+    const savedUser = localStorage.getItem('user');
+    return Boolean(savedToken && !savedUser);
+  });
+
+  const syncNativeBackgroundPresence = useCallback((activeUser, activeToken) => {
+    try {
+      const bridge = window.ConversaNative;
+      if (!bridge) return;
+      if (activeUser?._id && activeToken) {
+        const origin = API_ORIGIN || window.location.origin;
+        bridge.startBackgroundPresence?.(origin, String(activeUser._id), String(activeToken));
+      } else {
+        bridge.stopBackgroundPresence?.();
+      }
+    } catch {
+      // Ignore bridge errors on non-Android platforms
+    }
+  }, []);
+
+  const logout = useCallback(() => {
+    setUser(null);
+    setToken(null);
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    syncNativeBackgroundPresence(null, null);
+  }, [syncNativeBackgroundPresence]);
 
   useEffect(() => {
+    syncNativeBackgroundPresence(user, token);
+  }, [user?._id, token, syncNativeBackgroundPresence]);
+
+  useEffect(() => {
+    let active = true;
     const verifyAuth = async () => {
       const savedToken = localStorage.getItem('token');
-      if (savedToken) {
-        try {
-          const res = await api.getMe();
-          if (res.success && res.user) {
-            const merged = withSavedPreference(res.user);
-            setUser(merged);
-            localStorage.setItem('user', JSON.stringify(merged));
-          }
-        } catch (err) {
-          console.warn('Session expired or invalid:', err.message);
-          logout();
-        }
+      if (!savedToken) {
+        if (active) setLoading(false);
+        return;
       }
-      setLoading(false);
+
+      // Skip network verification while offline; keep the cached user signed in
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (active) setLoading(false);
+        return;
+      }
+
+      try {
+        const res = await api.getMe();
+        if (active && res.success && res.user) {
+          const merged = withSavedPreference(res.user);
+          setUser(merged);
+          localStorage.setItem('user', JSON.stringify(merged));
+        }
+      } catch (err) {
+        // Only log out when the server explicitly rejects the token (401/403).
+        // Never wipe session when offline or experiencing temporary network errors.
+        if (err?.status === 401 || err?.status === 403) {
+          console.warn('Session expired or invalid:', err.message);
+          if (active) logout();
+        } else {
+          console.warn('Offline or server unreachable; using cached session:', err?.message);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
     };
 
     verifyAuth();
-  }, []);
+
+    const handleOnline = () => {
+      verifyAuth();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      active = false;
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [logout]);
 
   const login = async (identifier, password) => {
     let data;
@@ -116,13 +174,6 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('user', JSON.stringify(merged));
     }
     return data;
-  };
-
-  const logout = () => {
-    setUser(null);
-    setToken(null);
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
   };
 
   const updateProfile = async (profileData) => {

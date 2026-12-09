@@ -12,6 +12,13 @@ import { api } from '../services/api';
 import { convert } from '../services/transliteration/index.js';
 import { analyzeMessageContent } from '../services/spamFilter.service';
 import { parseMessageSegments, openExternalUrl } from '../services/linkify';
+import {
+  CHAT_THEMES,
+  getChatThemeById,
+  getSavedChatThemeId,
+  saveChatThemeId,
+  getChatThemeCssVars,
+} from '../services/chatTheme.service';
 
 const renderTextWithLinks = (text) => {
   if (typeof text !== 'string' || !text) return text;
@@ -50,16 +57,6 @@ const TRANSLATE_OPTIONS = [
   { value: 'hindi', label: 'हिन्दी' },
   { value: 'devanagari', label: 'देवनागरी' },
   { value: 'roman', label: 'Roman' },
-];
-
-const LIGHT_CHAT_BG_STORAGE_KEY = 'conversa_light_chat_bg';
-const LIGHT_CHAT_BG_OPTIONS = [
-  { value: '#e2f6ed', label: 'Mint (#e2f6ed)' },
-  { value: '#feffef', label: 'Cream (#feffef)' },
-  { value: '#dde6ff', label: 'Periwinkle (#dde6ff)' },
-  { value: '#c4ebea', label: 'Aqua (#c4ebea)' },
-  { value: '#ffe2fe', label: 'Lavender (#ffe2fe)' },
-  { value: '#E5D3AF', label: 'Default' },
 ];
 
 const PollCard = ({ message, currentUserId, onVote, onClose }) => {
@@ -216,20 +213,33 @@ export const ChatWindow = ({ onBackToSidebar }) => {
   const [isProfileViewerOpen, setIsProfileViewerOpen] = useState(false);
   const [isSelectChatMode, setIsSelectChatMode] = useState(false);
   const [selectedMessageIds, setSelectedMessageIds] = useState([]);
-  const [chatLightBg, setChatLightBg] = useState(() => localStorage.getItem(LIGHT_CHAT_BG_STORAGE_KEY) || '#E5D3AF');
+  const [chatThemeId, setChatThemeId] = useState(() => getSavedChatThemeId(selectedUser?._id));
 
-  const handleSelectChatLightBg = (color) => {
-    setChatLightBg(color);
-    localStorage.setItem(LIGHT_CHAT_BG_STORAGE_KEY, color);
-    document.documentElement.style.setProperty('--chat-light-bg', color);
-    window.dispatchEvent(new CustomEvent('conversa-chat-bg-change', { detail: color }));
+  const applyChatTheme = (themeId) => {
+    const theme = getChatThemeById(themeId);
+    document.documentElement.style.setProperty('--chat-light-bg', theme.light.bg);
+    window.dispatchEvent(
+      new CustomEvent('conversa-chat-theme-change', {
+        detail: {
+          themeId: theme.id,
+          lightBg: theme.light.bg,
+          darkBg: theme.dark.bg,
+        },
+      })
+    );
+  };
+
+  const handleSelectChatTheme = (themeId) => {
+    const saved = saveChatThemeId(themeId, selectedUser?._id);
+    setChatThemeId(saved.id);
+    applyChatTheme(saved.id);
   };
 
   useEffect(() => {
-    if (chatLightBg) {
-      document.documentElement.style.setProperty('--chat-light-bg', chatLightBg);
-    }
-  }, [chatLightBg]);
+    const nextThemeId = getSavedChatThemeId(selectedUser?._id);
+    setChatThemeId(nextThemeId);
+    applyChatTheme(nextThemeId);
+  }, [selectedUser?._id]);
 
   useEffect(() => {
     setIsProfileViewerOpen(false);
@@ -687,8 +697,11 @@ export const ChatWindow = ({ onBackToSidebar }) => {
 
   if (!selectedUser) return null;
 
+  const activeChatTheme = getChatThemeById(chatThemeId);
+  const chatThemeVars = getChatThemeCssVars(chatThemeId);
+
   return (
-    <main className="chat-area active-mobile">
+    <main className="chat-area active-mobile" style={chatThemeVars} data-chat-theme={activeChatTheme.id}>
       {/* Chat Top Header */}
       <header className="chat-header">
         <div className="chat-recipient-info">
@@ -841,26 +854,29 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                 <button type="button" role="menuitem" onClick={handleTogglePin}>
                   {selectedUser.isPinned ? <PinOff size={16} /> : <Pin size={16} />} {selectedUser.isPinned ? 'Unpin conversation' : 'Pin conversation'}
                 </button>
-                <div className="chat-bg-picker-section" role="group" aria-label="Chat background color for light theme">
+                <div className="chat-bg-picker-section" role="group" aria-label="Chat theme">
                   <div className="chat-bg-picker-label">
                     <Palette size={15} />
-                    <span>Chat background (Light)</span>
+                    <span>Chat theme</span>
+                    <span className="chat-theme-current-name">{activeChatTheme.label}</span>
                   </div>
                   <div className="chat-bg-swatch-row">
-                    {LIGHT_CHAT_BG_OPTIONS.map((option) => {
-                      const isActive = chatLightBg.toLowerCase() === option.value.toLowerCase();
+                    {CHAT_THEMES.map((option) => {
+                      const isActive = chatThemeId === option.id;
                       return (
                         <button
-                          key={option.value}
+                          key={option.id}
                           type="button"
-                          className={`chat-bg-swatch ${isActive ? 'active' : ''}`}
-                          style={{ backgroundColor: option.value }}
+                          className={`chat-bg-swatch chat-theme-swatch ${isActive ? 'active' : ''}`}
+                          style={{
+                            background: `linear-gradient(135deg, ${option.swatchBubble} 0% 50%, ${option.swatchBg} 50% 100%)`,
+                          }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleSelectChatLightBg(option.value);
+                            handleSelectChatTheme(option.id);
                           }}
                           title={option.label}
-                          aria-label={`Set chat background to ${option.label}`}
+                          aria-label={`Set chat theme to ${option.label}`}
                           aria-pressed={isActive}
                         >
                           {isActive && <Check size={12} />}

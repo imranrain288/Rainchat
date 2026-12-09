@@ -3,7 +3,7 @@ import {
   transliterateBatchResilient,
 } from './translator.service.js';
 
-const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const API_BASE_URL = `${API_ORIGIN}/api`;
 
 export const apiRequest = async (endpoint, options = {}) => {
@@ -15,15 +15,24 @@ export const apiRequest = async (endpoint, options = {}) => {
     ...options.headers,
   };
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers,
+    });
+  } catch (networkErr) {
+    const error = new Error(networkErr?.message || 'You appear to be offline.');
+    error.isNetworkError = true;
+    throw error;
+  }
 
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.message || 'An unexpected error occurred');
+    const error = new Error(data.message || 'An unexpected error occurred');
+    error.status = response.status;
+    throw error;
   }
 
   return data;
@@ -233,5 +242,14 @@ export const api = {
   deleteStory: (storyId) =>
     apiRequest(`/stories/${storyId}`, {
       method: 'DELETE',
+    }),
+
+  // Background presence / pending incoming call wakeup
+  getPendingBackgroundCall: () => apiRequest('/users/presence/pending-call'),
+
+  declineBackgroundCall: (callId) =>
+    apiRequest('/users/presence/decline-call', {
+      method: 'POST',
+      body: JSON.stringify({ callId }),
     }),
 };

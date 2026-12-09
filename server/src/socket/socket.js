@@ -27,15 +27,121 @@ const io = new Server(server, {
 });
 
 const userSocketMap = new Map();
+const backgroundStreamMap = new Map(); // userId -> Set<Express.Response> (native Android background SSE)
+const pendingCallsMap = new Map(); // calleeId -> { callId, from, payload, candidates: [], timer }
+
+const PENDING_CALL_TTL_MS = 38_000;
 
 export const getUserRoom = (userId) => {
   const normalizedUserId = userId?.toString();
   return normalizedUserId ? `user:${normalizedUserId}` : null;
 };
 
+export const getOnlineUserIds = () => {
+  const ids = new Set();
+  for (const uid of userSocketMap.keys()) ids.add(uid);
+  for (const uid of backgroundStreamMap.keys()) ids.add(uid);
+  return [...ids];
+};
+
 export const isUserOnline = (userId) => {
   const normalizedUserId = userId?.toString();
-  return normalizedUserId ? (userSocketMap.get(normalizedUserId)?.size > 0) : false;
+  if (!normalizedUserId) return false;
+  return (
+    (userSocketMap.get(normalizedUserId)?.size || 0) > 0 ||
+    (backgroundStreamMap.get(normalizedUserId)?.size || 0) > 0
+  );
+};
+
+export const broadcastOnlineUsers = () => {
+  io.emit('getOnlineUsers', getOnlineUserIds());
+};
+
+const writeSseEvent = (res, eventName, data) => {
+  try {
+    if (!res.writableEnded) {
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    }
+  } catch {
+    // Ignore closed stream writes
+  }
+};
+
+export const pushBackgroundEvent = (userId, eventName, data) => {
+  const normalizedUserId = userId?.toString();
+  const streams = normalizedUserId ? backgroundStreamMap.get(normalizedUserId) : null;
+  if (!streams || streams.size === 0) return false;
+  streams.forEach((res) => writeSseEvent(res, eventName, data));
+  return true;
+};
+
+export const registerBackgroundStream = (userId, res) => {
+  const normalizedUserId = userId?.toString();
+  if (!normalizedUserId) return;
+  const streams = backgroundStreamMap.get(normalizedUserId) || new Set();
+  streams.add(res);
+  backgroundStreamMap.set(normalizedUserId, streams);
+  broadcastOnlineUsers();
+
+  // If a call is already ringing for this user, notify immediately
+  const pending = pendingCallsMap.get(normalizedUserId);
+  if (pending) {
+    writeSseEvent(res, 'incoming_call', {
+      callId: pending.callId,
+      from: pending.from,
+      callerName: pending.payload.callerName || pending.payload.displayName || 'Conversa user',
+      callType: pending.payload.callType || 'audio',
+      isGroup: Boolean(pending.payload.isGroup),
+    });
+  }
+};
+
+export const unregisterBackgroundStream = (userId, res) => {
+  const normalizedUserId = userId?.toString();
+  if (!normalizedUserId) return;
+  const streams = backgroundStreamMap.get(normalizedUserId);
+  if (!streams) return;
+  streams.delete(res);
+  if (streams.size === 0) {
+    backgroundStreamMap.delete(normalizedUserId);
+  }
+  broadcastOnlineUsers();
+};
+
+export const getPendingCallForUser = (userId) => {
+  const normalizedUserId = userId?.toString();
+  const entry = normalizedUserId ? pendingCallsMap.get(normalizedUserId) : null;
+  if (!entry) return null;
+  return {
+    offerPayload: { ...entry.payload, from: entry.from },
+    candidates: entry.candidates,
+  };
+};
+
+export const clearPendingCallForUser = (userId, callId = null) => {
+  const normalizedUserId = userId?.toString();
+  if (!normalizedUserId) return null;
+  const entry = pendingCallsMap.get(normalizedUserId);
+  if (!entry) return null;
+  if (callId && entry.callId !== callId) return null;
+  if (entry.timer) clearTimeout(entry.timer);
+  pendingCallsMap.delete(normalizedUserId);
+  return entry;
+};
+
+export const declinePendingCallFromBackground = (calleeUserId, callId = null) => {
+  const cleared = clearPendingCallForUser(calleeUserId, callId);
+  if (!cleared) return false;
+  const callerRoom = getUserRoom(cleared.from);
+  if (callerRoom) {
+    io.to(callerRoom).emit('call:decline', {
+      callId: cleared.callId,
+      from: calleeUserId.toString(),
+      isGroup: Boolean(cleared.payload.isGroup),
+    });
+  }
+  pushBackgroundEvent(calleeUserId, 'call_ended', { callId: cleared.callId });
+  return true;
 };
 
 io.on('connection', (socket) => {
@@ -48,8 +154,27 @@ io.on('connection', (socket) => {
     sockets.add(socket.id);
     userSocketMap.set(userId, sockets);
     console.log(`\x1b[36m⚡ Socket connected: User ${userId} (Socket: ${socket.id})\x1b[0m`);
+
+    // Replay any pending background call offer + buffered ICE candidates to the newly opened app
+    const pending = pendingCallsMap.get(socket.data.userId);
+    if (pending) {
+      setTimeout(() => {
+        if (!socket.connected) return;
+        const stillPending = pendingCallsMap.get(socket.data.userId);
+        if (!stillPending || stillPending.callId !== pending.callId) return;
+        socket.emit('call:offer', { ...stillPending.payload, from: stillPending.from });
+        stillPending.candidates.forEach((candidate) => {
+          socket.emit('call:ice-candidate', {
+            callId: stillPending.callId,
+            isGroup: Boolean(stillPending.payload.isGroup),
+            candidate,
+            from: stillPending.from,
+          });
+        });
+      }, 250);
+    }
   }
-  io.emit('getOnlineUsers', [...userSocketMap.keys()]);
+  broadcastOnlineUsers();
 
   socket.on('typing', ({ senderId, receiverId }) => {
     const receiverRoom = getUserRoom(receiverId);
@@ -67,21 +192,74 @@ io.on('connection', (socket) => {
   });
 
   const relayCallSignal = async (eventName, payload = {}) => {
-    const recipientRoom = getUserRoom(payload.to);
+    const recipientId = payload.to?.toString();
+    const recipientRoom = getUserRoom(recipientId);
     if (!socket.data.userId || !recipientRoom) {
       if (socket.data.userId && payload.callId && !payload.isGroup) {
         socket.emit('call:unavailable', { callId: payload.callId });
       }
       return;
     }
+
     const recipientSockets = await io.in(recipientRoom).fetchSockets();
+    const hasBackgroundStream = (backgroundStreamMap.get(recipientId)?.size || 0) > 0;
+    const { to, ...signal } = payload;
+
+    // Clear pending buffer when callee answers or declines
+    if (eventName === 'call:answer' || eventName === 'call:decline') {
+      clearPendingCallForUser(socket.data.userId, payload.callId);
+      pushBackgroundEvent(socket.data.userId, 'call_ended', { callId: payload.callId });
+    }
+
+    // If caller cancels/ends a call while callee was still waking up from background
+    if (eventName === 'call:end') {
+      clearPendingCallForUser(recipientId, payload.callId);
+      pushBackgroundEvent(recipientId, 'call_ended', { callId: payload.callId });
+    }
+
     if (!recipientSockets.length) {
-      if (payload.callId && !payload.isGroup) {
+      if (eventName === 'call:offer' && hasBackgroundStream) {
+        clearPendingCallForUser(recipientId);
+        const timer = setTimeout(() => {
+          const expired = pendingCallsMap.get(recipientId);
+          if (expired?.callId === payload.callId) {
+            pendingCallsMap.delete(recipientId);
+            pushBackgroundEvent(recipientId, 'call_ended', { callId: payload.callId });
+          }
+        }, PENDING_CALL_TTL_MS);
+
+        pendingCallsMap.set(recipientId, {
+          callId: payload.callId,
+          from: socket.data.userId,
+          payload: signal,
+          candidates: [],
+          timer,
+        });
+
+        pushBackgroundEvent(recipientId, 'incoming_call', {
+          callId: payload.callId,
+          from: socket.data.userId,
+          callerName: payload.callerName || payload.displayName || 'Conversa user',
+          callType: payload.callType || 'audio',
+          isGroup: Boolean(payload.isGroup),
+        });
+        return;
+      }
+
+      if (eventName === 'call:ice-candidate') {
+        const pending = pendingCallsMap.get(recipientId);
+        if (pending && pending.callId === payload.callId && payload.candidate && pending.candidates.length < 40) {
+          pending.candidates.push(payload.candidate);
+        }
+        return;
+      }
+
+      if (payload.callId && !payload.isGroup && eventName === 'call:offer') {
         socket.emit('call:unavailable', { callId: payload.callId });
       }
       return;
     }
-    const { to, ...signal } = payload;
+
     io.to(recipientRoom).emit(eventName, { ...signal, from: socket.data.userId });
   };
 
@@ -99,7 +277,7 @@ io.on('connection', (socket) => {
       if (!sockets?.size) userSocketMap.delete(socket.data.userId);
       console.log(`\x1b[33m⚡ Socket disconnected: User ${userId} (Socket: ${socket.id})\x1b[0m`);
     }
-    io.emit('getOnlineUsers', [...userSocketMap.keys()]);
+    broadcastOnlineUsers();
   });
 });
 
