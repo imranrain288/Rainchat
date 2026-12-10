@@ -209,6 +209,11 @@ export const AuthProvider = ({ children }) => {
       }
       return { success: true, user: optimisticUser, ...data };
     } catch (err) {
+      if (err?.status && err.status >= 400 && err.status < 500) {
+        setUser(baseUser);
+        localStorage.setItem('user', JSON.stringify(baseUser));
+        throw err;
+      }
       console.warn('Remote profile sync warning (saved locally):', err?.message);
       return { success: true, user: optimisticUser };
     }

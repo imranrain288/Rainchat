@@ -735,6 +735,27 @@ textarea {
     box-shadow: 0 0 8px var(--accent-emerald);
 }
 
+.status-badge.online-check-badge {
+    width: 17px;
+    height: 17px;
+    bottom: -1px;
+    right: -1px;
+    border: 1.5px solid var(--bg-secondary);
+    background: #46821c;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+    overflow: hidden;
+}
+
+.chat-last-seen-text {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
 .status-badge.offline {
     background-color: var(--text-muted);
 }
@@ -1378,7 +1399,12 @@ textarea {
 .message-bubble-wrapper {
     display: flex;
     flex-direction: column;
+    flex: 0 1 auto;
     min-width: 0;
+}
+
+.message-row > .avatar-wrapper {
+    flex-shrink: 0;
 }
 
 .message-bubble {
@@ -1386,9 +1412,12 @@ textarea {
     border-radius: var(--radius-lg);
     font-size: 0.92rem;
     line-height: 1.45;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
     position: relative;
     box-shadow: var(--shadow-sm);
+    width: fit-content;
+    max-width: 100%;
 }
 
 .message-row.me .message-bubble {
@@ -2758,7 +2787,7 @@ textarea {
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
     background: #090d14;
     z-index: 0;
 }
@@ -2864,9 +2893,29 @@ textarea {
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: #090d14;
+}
+
+.call-local-video.is-mirrored,
+.local-video-fullscreen-feed.is-mirrored {
     transform: scaleX(-1);
-    background: #111827;
+}
+
+.call-local-expand-badge {
+    position: absolute;
+    bottom: 6px;
+    right: 6px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: rgba(15, 20, 32, 0.72);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
 .call-local-video-wrap.camera-off .call-local-video {
@@ -2901,7 +2950,6 @@ textarea {
     width: 100%;
     height: 100%;
     object-fit: contain;
-    transform: scaleX(-1);
     background: #090d14;
 }
 
@@ -3246,27 +3294,30 @@ textarea {
     }
 
     .message-row {
-        max-width: 94%;
+        max-width: 90%;
         gap: 0.45rem;
     }
 
     .message-row.them .message-bubble-wrapper {
-        max-width: calc(100% - 40px);
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: calc(100vw - 68px);
     }
 
-    /* Keep a short incoming message sized to its text. Without this, the
-       flex wrapper can use its narrow min-content width and wrap a final
-       character (for example, "hello" as "hell" / "o"). */
     .message-row.them .message-bubble {
-        display: inline-block;
-    }
-
-    .message-row.me .message-bubble-wrapper {
+        width: fit-content;
         max-width: 100%;
     }
 
+    .message-row.me .message-bubble-wrapper {
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: 100%;
+        align-items: flex-end;
+    }
+
     .message-bubble {
-        padding: 0.65rem 0.8rem;
+        padding: 0.65rem 0.9rem;
         font-size: 0.88rem;
         max-width: 100%;
         overflow: hidden;
@@ -7210,16 +7261,17 @@ textarea {
    ========================================================================== */
 .story-preview-stage,
 .story-camera-feed {
-    width: auto;
+    width: 100%;
+    max-width: min(360px, 100%);
     height: min(440px, 58dvh);
     max-height: none;
-    aspect-ratio: 9 / 16;
+    aspect-ratio: 3 / 4;
     align-self: center;
     container-type: size;
 }
 
 .story-camera-feed .story-preview-media {
-    object-fit: cover;
+    object-fit: contain;
 }
 
 .story-viewer-stage {
@@ -7366,24 +7418,379 @@ textarea {
     background: rgba(27, 66, 190, 0.9);
 }
 
-/* Offline Mode Floating Indicator */
-.app-offline-pill {
+/* Incoming / Offline Message Notification Toast */
+.message-notification-toast {
     position: fixed;
-    top: max(0.55rem, env(safe-area-inset-top));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 9500;
+    top: max(0.75rem, env(safe-area-inset-top));
+    right: 0.85rem;
+    z-index: 9600;
+    max-width: min(350px, calc(100vw - 1.7rem));
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.55rem 0.65rem 0.55rem 0.75rem;
+    border-radius: 14px;
+    background: var(--bg-glass-heavy);
+    color: var(--text-main);
+    border: 1px solid var(--border-highlight);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    animation: slideDownFade 0.22s ease-out;
+}
+
+@keyframes slideDownFade {
+    from {
+        opacity: 0;
+        transform: translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.message-notification-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    padding: 0;
+    font: inherit;
+}
+
+.message-notification-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #1b42be;
+    color: #ffffff;
     display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
-    padding: 0.34rem 0.85rem;
-    border-radius: 999px;
-    background: rgba(15, 23, 42, 0.9);
-    color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    font-size: 0.74rem;
-    font-weight: 600;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
-    pointer-events: none;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.message-notification-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 0.1rem;
+}
+
+.message-notification-text strong {
+    font-size: 0.84rem;
+    font-weight: 700;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.message-notification-text span {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.message-notification-close {
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.message-notification-close:hover {
+    background: var(--bg-card-hover);
+    color: var(--text-main);
+}
+
+/* App Update Notification Banner */
+.app-update-toast {
+    position: fixed;
+    top: max(0.75rem, env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 9700;
+    width: min(440px, calc(100vw - 1.5rem));
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.6rem 0.65rem 0.6rem 0.75rem;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #1b42be 0%, #2563eb 100%);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow: 0 12px 30px rgba(27, 66, 190, 0.4);
+    animation: slideDownFade 0.24s ease-out;
+}
+
+.app-update-toast-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.18);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.app-update-toast-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.08rem;
+}
+
+.app-update-toast-text strong {
+    font-size: 0.84rem;
+    font-weight: 700;
+}
+
+.app-update-toast-text span {
+    font-size: 0.75rem;
+    color: rgba(255, 255, 255, 0.9);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.app-update-toast-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.38rem 0.7rem;
+    border-radius: 999px;
+    border: 0;
+    background: #ffffff;
+    color: #1b42be;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.app-update-toast .message-notification-close {
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.app-update-toast .message-notification-close:hover {
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+/* ==========================================================================
+   APK / App Package Attachment Menu, Upload Preview, and Chat Card
+   ========================================================================== */
+.composer-attach-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.composer-attach-menu {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 0;
+    z-index: 45;
+    min-width: 215px;
+    padding: 0.35rem;
+    border-radius: 14px;
+    background: var(--bg-glass-heavy);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.composer-attach-menu button {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.55rem 0.7rem;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-main);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.composer-attach-menu button:hover {
+    background: var(--bg-card-hover);
+}
+
+.composer-app-preview {
+    align-items: center;
+    gap: 0.65rem;
+}
+
+.composer-app-badge,
+.message-app-icon-badge {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #1b42be 0%, #2563eb 100%);
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    flex-shrink: 0;
+}
+
+.composer-app-badge span,
+.message-app-icon-badge span {
+    font-size: 0.56rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1;
+}
+
+.composer-file-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    gap: 0.12rem;
+}
+
+.composer-file-name {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.composer-file-size {
+    font-size: 0.71rem;
+    color: var(--text-secondary);
+}
+
+.composer-upload-bar {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.28);
+    overflow: hidden;
+    margin-top: 2px;
+}
+
+.composer-upload-bar > div {
+    height: 100%;
+    background: #1b42be;
+    transition: width 0.15s ease;
+}
+
+.composer-share-app-btn {
+    color: #1b42be;
+}
+
+.message-app-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: min(230px, 64vw);
+    max-width: min(300px, 74vw);
+}
+
+.message-app-card-top {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+}
+
+.message-app-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    gap: 0.12rem;
+}
+
+.message-app-name {
+    font-size: 0.86rem;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.message-app-meta {
+    font-size: 0.72rem;
+    opacity: 0.82;
+}
+
+.message-app-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.message-app-btn {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0.42rem 0.65rem;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.26);
+    background: rgba(255, 255, 255, 0.14);
+    color: inherit;
+    text-decoration: none;
+    font: inherit;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.message-row.them .message-app-btn {
+    border-color: var(--border-subtle);
+    background: rgba(15, 23, 42, 0.06);
+}
+
+.message-row.them .message-app-btn.primary {
+    border-color: #1b42be;
+    background: #1b42be;
+    color: #ffffff;
+}
+
+.message-row.me .message-app-btn.primary {
+    background: rgba(255, 255, 255, 0.24);
+    border-color: rgba(255, 255, 255, 0.42);
+    color: #ffffff;
+}
+
+.message-app-btn:hover {
+    filter: brightness(1.06);
 }

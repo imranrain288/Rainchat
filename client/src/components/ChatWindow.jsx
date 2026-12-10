@@ -5,13 +5,19 @@ import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { MessageInput } from './MessageInput';
 import { ContactProfileModal } from './ContactProfileModal';
-import { ChevronLeft, Check, CheckCheck, CheckSquare, Reply, Pencil, Trash2, Star, X, MoreVertical, Eraser, Ban, FileText, UsersRound, User, Phone, Video, PhoneCall, Languages, RotateCcw, CalendarClock, Clock, Send, BarChart2, Plus, ShieldAlert, Eye, EyeOff, Flag, Pin, PinOff, Palette } from 'lucide-react';
+import { ChevronLeft, Check, CheckCheck, CheckSquare, Reply, Pencil, Trash2, Star, X, MoreVertical, Eraser, Ban, FileText, UsersRound, User, Phone, Video, PhoneCall, Languages, RotateCcw, CalendarClock, Clock, Send, BarChart2, Plus, ShieldAlert, Eye, EyeOff, Flag, Pin, PinOff, Palette, Package, Download, Share2 } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 import { useEncryption } from '../context/EncryptionContext';
-import { api } from '../services/api';
+import { api, API_ORIGIN } from '../services/api';
 import { convert } from '../services/transliteration/index.js';
 import { analyzeMessageContent } from '../services/spamFilter.service';
 import { parseMessageSegments, openExternalUrl } from '../services/linkify';
+import {
+  parseAppAttachmentContent,
+  resolveAttachmentUrl,
+  formatFileSize,
+  shareAppAttachment,
+} from '../services/appShare.service';
 import {
   CHAT_THEMES,
   getChatThemeById,
@@ -19,6 +25,7 @@ import {
   saveChatThemeId,
   getChatThemeCssVars,
 } from '../services/chatTheme.service';
+import { formatLastSeen } from '../services/messageNotification.service';
 
 const renderTextWithLinks = (text) => {
   if (typeof text !== 'string' || !text) return text;
@@ -213,7 +220,9 @@ export const ChatWindow = ({ onBackToSidebar }) => {
   const [isProfileViewerOpen, setIsProfileViewerOpen] = useState(false);
   const [isSelectChatMode, setIsSelectChatMode] = useState(false);
   const [selectedMessageIds, setSelectedMessageIds] = useState([]);
+  const [sharedAppMsgId, setSharedAppMsgId] = useState('');
   const [chatThemeId, setChatThemeId] = useState(() => getSavedChatThemeId(selectedUser?._id));
+  const [, setLastSeenTick] = useState(0);
 
   const applyChatTheme = (themeId) => {
     const theme = getChatThemeById(themeId);
@@ -512,6 +521,12 @@ export const ChatWindow = ({ onBackToSidebar }) => {
   };
 
   useEffect(() => {
+    if (!selectedUser || selectedUser.isGroup || isOnline) return undefined;
+    const timer = setInterval(() => setLastSeenTick((t) => t + 1), 30_000);
+    return () => clearInterval(timer);
+  }, [selectedUser, isOnline]);
+
+  useEffect(() => {
     if (!selectedUser) return;
     const previousStatus = previousStatusRef.current;
     if (previousStatus.userId === selectedUser._id && previousStatus.online && !isOnline) {
@@ -730,7 +745,7 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                 alt={selectedUser.fullName}
                 className="avatar-img"
               />}
-              {!selectedUser.isGroup && <span className={`status-badge ${isOnline ? 'online' : 'offline'}`} />}
+              {!selectedUser.isGroup && isOnline && <span className="status-badge online" />}
             </div>
 
             <div className="chat-recipient-trigger-text">
@@ -743,7 +758,16 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                     <Languages size={11} /> {currentUser.displayPreference}
                   </span>
                 )}
-                {!selectedUser.isGroup && <><span className={`status-dot ${isOnline ? 'online' : 'offline'}`} /><span>{isOnline ? 'Active now' : 'Offline'}</span></>}
+                {!selectedUser.isGroup && (
+                  isOnline ? (
+                    <>
+                      <span className="status-dot online" />
+                      <span>Active now</span>
+                    </>
+                  ) : (
+                    <span className="chat-last-seen-text">{formatLastSeen(selectedUser.lastSeen)}</span>
+                  )
+                )}
                 {selectedUser.isGroup && <span>{selectedUser.participants?.length || 0} members</span>}
                 {!selectedUser.isGroup && selectedUser.bio && (
                   <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>
@@ -1170,12 +1194,77 @@ export const ChatWindow = ({ onBackToSidebar }) => {
                               <a href={msg.content} target="_blank" rel="noreferrer" className="message-image-link">
                                 <img src={msg.content} alt="Shared image" className="message-image" />
                               </a>
-                            ) : msg.messageType === 'document' ? (
-                              <a href={msg.content} download={msg.attachmentName || 'shared-file'} className="message-document-link">
-                                <FileText size={21} />
-                                <span>{msg.attachmentName || 'Download document'}</span>
-                              </a>
-                            ) : msg.messageType === 'audio' ? (
+                            ) : msg.messageType === 'document' ? (() => {
+                              const appPkg = parseAppAttachmentContent(msg.content, msg.attachmentName);
+                              if (appPkg) {
+                                const downloadHref = resolveAttachmentUrl(appPkg.url, API_ORIGIN);
+                                const sizeText = formatFileSize(appPkg.size);
+                                return (
+                                  <div className="message-app-card">
+                                    <div className="message-app-card-top">
+                                      <div className="message-app-icon-badge">
+                                        <Package size={20} />
+                                        <span>{(appPkg.ext || 'APK').toUpperCase()}</span>
+                                      </div>
+                                      <div className="message-app-info">
+                                        <strong className="message-app-name">{appPkg.name}</strong>
+                                        <span className="message-app-meta">
+                                          {appPkg.ext === 'apk' ? 'Android App Package' : `${(appPkg.ext || 'APP').toUpperCase()} Package`}
+                                          {sizeText ? ` • ${sizeText}` : ''}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <div className="message-app-actions">
+                                      <a
+                                        href={downloadHref}
+                                        download={appPkg.name}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="message-app-btn primary"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (window.ConversaNative?.openExternalUrl && /^https?:/i.test(downloadHref)) {
+                                            e.preventDefault();
+                                            openExternalUrl(downloadHref);
+                                          }
+                                        }}
+                                      >
+                                        <Download size={14} />
+                                        <span>{appPkg.ext === 'apk' ? 'Download APK' : 'Download'}</span>
+                                      </a>
+                                      <button
+                                        type="button"
+                                        className="message-app-btn"
+                                        onClick={async (e) => {
+                                          e.stopPropagation();
+                                          const absoluteUrl = /^https?:/i.test(downloadHref)
+                                            ? downloadHref
+                                            : `${window.location.origin}${downloadHref.startsWith('/') ? '' : '/'}${downloadHref}`;
+                                          const res = await shareAppAttachment({
+                                            url: absoluteUrl,
+                                            fileName: appPkg.name,
+                                            fileSize: appPkg.size,
+                                          });
+                                          if (res.shared) {
+                                            setSharedAppMsgId(String(msg._id));
+                                            setTimeout(() => setSharedAppMsgId((curr) => (curr === String(msg._id) ? '' : curr)), 2000);
+                                          }
+                                        }}
+                                      >
+                                        {sharedAppMsgId === String(msg._id) ? <Check size={14} /> : <Share2 size={14} />}
+                                        <span>{sharedAppMsgId === String(msg._id) ? 'Shared' : 'Share'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <a href={resolveAttachmentUrl(msg.content, API_ORIGIN)} download={msg.attachmentName || 'shared-file'} className="message-document-link">
+                                  <FileText size={21} />
+                                  <span>{msg.attachmentName || 'Download document'}</span>
+                                </a>
+                              );
+                            })() : msg.messageType === 'audio' ? (
                               <audio className="message-audio" controls preload="metadata" src={msg.content}>Voice message</audio>
                             ) : msg.messageType === 'poll' && msg.poll ? (
                               <PollCard

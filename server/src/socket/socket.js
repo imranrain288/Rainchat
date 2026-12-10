@@ -1,6 +1,8 @@
 import { Server } from 'socket.io';
 import http from 'http';
 import express from 'express';
+import { User } from '../models/User.js';
+import { Message } from '../models/Message.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -30,6 +32,26 @@ const userSocketMap = new Map();
 const backgroundStreamMap = new Map(); // userId -> Set<Express.Response> (native Android background SSE)
 const pendingCallsMap = new Map(); // calleeId -> { callId, from, payload, candidates: [], timer }
 
+const currentAppRelease = {
+  version: process.env.APP_VERSION || '2.1.0',
+  message: process.env.APP_UPDATE_MESSAGE || 'Conversa has been updated with new features and improvements.',
+  updatedAt: new Date().toISOString(),
+};
+
+export const getCurrentAppRelease = () => ({ ...currentAppRelease });
+
+export const broadcastAppUpdate = ({ version, message } = {}) => {
+  if (version) currentAppRelease.version = String(version).trim();
+  if (message) currentAppRelease.message = String(message).trim();
+  currentAppRelease.updatedAt = new Date().toISOString();
+  const payload = getCurrentAppRelease();
+  io.emit('appUpdated', payload);
+  for (const streams of backgroundStreamMap.values()) {
+    streams.forEach((res) => writeSseEvent(res, 'app_update', payload));
+  }
+  return payload;
+};
+
 const PENDING_CALL_TTL_MS = 38_000;
 
 export const getUserRoom = (userId) => {
@@ -51,6 +73,31 @@ export const isUserOnline = (userId) => {
     (userSocketMap.get(normalizedUserId)?.size || 0) > 0 ||
     (backgroundStreamMap.get(normalizedUserId)?.size || 0) > 0
   );
+};
+
+export const hasActiveForegroundSocket = (userId) => {
+  const normalizedUserId = userId?.toString();
+  if (!normalizedUserId) return false;
+  return (userSocketMap.get(normalizedUserId)?.size || 0) > 0;
+};
+
+const markUserOfflineIfDisconnected = (userId) => {
+  const normalizedUserId = userId?.toString();
+  if (!normalizedUserId || isUserOnline(normalizedUserId)) return;
+  const lastSeen = new Date();
+  User.findByIdAndUpdate(normalizedUserId, { status: 'offline', lastSeen }).catch(() => {});
+  io.emit('userLastSeen', { userId: normalizedUserId, lastSeen: lastSeen.toISOString() });
+};
+
+const notifyCallerRinging = (callerId, calleeId, callId, isGroup = false) => {
+  const callerRoom = getUserRoom(callerId);
+  if (callerRoom) {
+    io.to(callerRoom).emit('call:ringing', {
+      callId,
+      from: calleeId?.toString(),
+      isGroup: Boolean(isGroup),
+    });
+  }
 };
 
 export const broadcastOnlineUsers = () => {
@@ -78,12 +125,14 @@ export const pushBackgroundEvent = (userId, eventName, data) => {
 export const registerBackgroundStream = (userId, res) => {
   const normalizedUserId = userId?.toString();
   if (!normalizedUserId) return;
+  const wasOffline = !isUserOnline(normalizedUserId);
   const streams = backgroundStreamMap.get(normalizedUserId) || new Set();
   streams.add(res);
   backgroundStreamMap.set(normalizedUserId, streams);
+  User.findByIdAndUpdate(normalizedUserId, { status: 'online' }).catch(() => {});
   broadcastOnlineUsers();
 
-  // If a call is already ringing for this user, notify immediately
+  // If a call is already waiting/ringing for this user, notify immediately and switch caller to Ringing
   const pending = pendingCallsMap.get(normalizedUserId);
   if (pending) {
     writeSseEvent(res, 'incoming_call', {
@@ -93,6 +142,42 @@ export const registerBackgroundStream = (userId, res) => {
       callType: pending.payload.callType || 'audio',
       isGroup: Boolean(pending.payload.isGroup),
     });
+    notifyCallerRinging(pending.from, normalizedUserId, pending.callId, pending.payload.isGroup);
+  }
+
+  // If the device just came back online in the background, notify about unread messages sent while offline
+  if (wasOffline && !hasActiveForegroundSocket(normalizedUserId)) {
+    Message.find({ receiverId: normalizedUserId, read: false })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .populate('senderId', 'fullName')
+      .then((unreadMessages) => {
+        if (!unreadMessages.length || res.writableEnded) return;
+        const latest = unreadMessages[0];
+        const senderName = latest.senderId?.fullName || 'Conversa';
+        const preview =
+          unreadMessages.length > 1
+            ? `${unreadMessages.length} new messages while you were offline`
+            : latest.messageType === 'image'
+            ? 'Sent a photo'
+            : latest.messageType === 'audio'
+            ? 'Sent a voice message'
+            : latest.messageType === 'document'
+            ? 'Sent a document'
+            : latest.messageType === 'call'
+            ? `Missed ${latest.callType || 'audio'} call`
+            : latest.encryption
+            ? 'New encrypted message'
+            : String(latest.content || 'New message').slice(0, 100);
+        writeSseEvent(res, 'new_message', {
+          messageId: latest._id.toString(),
+          senderId: latest.senderId?._id?.toString() || '',
+          senderName: unreadMessages.length > 1 ? 'Conversa' : senderName,
+          preview,
+          unreadCount: unreadMessages.length,
+        });
+      })
+      .catch(() => {});
   }
 };
 
@@ -105,6 +190,7 @@ export const unregisterBackgroundStream = (userId, res) => {
   if (streams.size === 0) {
     backgroundStreamMap.delete(normalizedUserId);
   }
+  markUserOfflineIfDisconnected(normalizedUserId);
   broadcastOnlineUsers();
 };
 
@@ -153,11 +239,13 @@ io.on('connection', (socket) => {
     const sockets = userSocketMap.get(userId) || new Set();
     sockets.add(socket.id);
     userSocketMap.set(userId, sockets);
+    User.findByIdAndUpdate(userId, { status: 'online' }).catch(() => {});
     console.log(`\x1b[36m⚡ Socket connected: User ${userId} (Socket: ${socket.id})\x1b[0m`);
 
-    // Replay any pending background call offer + buffered ICE candidates to the newly opened app
+    // Replay any pending background/offline call offer + buffered ICE candidates to the newly opened app
     const pending = pendingCallsMap.get(socket.data.userId);
     if (pending) {
+      notifyCallerRinging(pending.from, socket.data.userId, pending.callId, pending.payload.isGroup);
       setTimeout(() => {
         if (!socket.connected) return;
         const stillPending = pendingCallsMap.get(socket.data.userId);
@@ -218,7 +306,7 @@ io.on('connection', (socket) => {
     }
 
     if (!recipientSockets.length) {
-      if (eventName === 'call:offer' && hasBackgroundStream) {
+      if (eventName === 'call:offer') {
         clearPendingCallForUser(recipientId);
         const timer = setTimeout(() => {
           const expired = pendingCallsMap.get(recipientId);
@@ -236,13 +324,24 @@ io.on('connection', (socket) => {
           timer,
         });
 
-        pushBackgroundEvent(recipientId, 'incoming_call', {
-          callId: payload.callId,
-          from: socket.data.userId,
-          callerName: payload.callerName || payload.displayName || 'Conversa user',
-          callType: payload.callType || 'audio',
-          isGroup: Boolean(payload.isGroup),
-        });
+        if (hasBackgroundStream) {
+          pushBackgroundEvent(recipientId, 'incoming_call', {
+            callId: payload.callId,
+            from: socket.data.userId,
+            callerName: payload.callerName || payload.displayName || 'Conversa user',
+            callType: payload.callType || 'audio',
+            isGroup: Boolean(payload.isGroup),
+          });
+          // Callee is reachable in background -> notify caller that phone is Ringing
+          notifyCallerRinging(socket.data.userId, recipientId, payload.callId, payload.isGroup);
+        } else {
+          // Callee is currently offline -> keep caller in Calling state while waiting for reconnect
+          socket.emit('call:calling', {
+            callId: payload.callId,
+            to: recipientId,
+            isGroup: Boolean(payload.isGroup),
+          });
+        }
         return;
       }
 
@@ -254,13 +353,13 @@ io.on('connection', (socket) => {
         return;
       }
 
-      if (payload.callId && !payload.isGroup && eventName === 'call:offer') {
-        socket.emit('call:unavailable', { callId: payload.callId });
-      }
       return;
     }
 
     io.to(recipientRoom).emit(eventName, { ...signal, from: socket.data.userId });
+    if (eventName === 'call:offer') {
+      notifyCallerRinging(socket.data.userId, recipientId, payload.callId, payload.isGroup);
+    }
   };
 
   ['call:offer', 'call:answer', 'call:ice-candidate', 'call:decline', 'call:end', 'call:busy', 'call:screen-share'].forEach((eventName) => {
@@ -275,6 +374,7 @@ io.on('connection', (socket) => {
       const sockets = userSocketMap.get(socket.data.userId);
       sockets?.delete(socket.id);
       if (!sockets?.size) userSocketMap.delete(socket.data.userId);
+      markUserOfflineIfDisconnected(socket.data.userId);
       console.log(`\x1b[33m⚡ Socket disconnected: User ${userId} (Socket: ${socket.id})\x1b[0m`);
     }
     broadcastOnlineUsers();

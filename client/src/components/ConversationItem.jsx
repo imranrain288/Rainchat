@@ -41,7 +41,17 @@ export const ConversationItem = ({ targetUser, isSelected, onClick }) => {
             alt={targetUser.fullName}
             className="avatar-img"
           />}
-          {!targetUser.isGroup && <span className={`status-badge ${isOnline ? 'online' : 'offline'}`} />}
+          {!targetUser.isGroup && isOnline && (
+            <span className="status-badge online-check-badge" title="Online" aria-label="Online">
+              <svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true">
+                <circle cx="12" cy="12" r="11.5" fill="#46821c" />
+                <path
+                  d="M6.2 12.4 L10.0 16.6 L18.2 7.2 C18.5 6.8 18.0 6.3 17.5 6.6 L10.0 13.3 L7.6 10.9 C7.1 10.5 5.8 11.9 6.2 12.4 Z"
+                  fill="#ffffff"
+                />
+              </svg>
+            </span>
+          )}
         </div>
 
         <div className="conversation-content">

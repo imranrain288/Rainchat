@@ -5,6 +5,7 @@ import {
   sendMessage,
   getGroupMessages,
   sendGroupMessage,
+  uploadMessageAttachment,
   editMessage,
   deleteMessage,
   deleteConversation,
@@ -33,6 +34,7 @@ import { protectRoute } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
 
+router.post('/upload-attachment', protectRoute, uploadMessageAttachment);
 router.post('/transliterate', protectRoute, transliterateMessages);
 router.get('/favorites', protectRoute, getFavoriteMessages);
 

@@ -2,9 +2,18 @@ import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useChat } from '../context/ChatContext';
 import { useAuth } from '../context/AuthContext';
-import { Send, Smile, Paperclip, X, FileText, Mic, Camera, CircleStop, Languages, RotateCcw, Check } from 'lucide-react';
+import { Send, Smile, Paperclip, X, FileText, Mic, Camera, CircleStop, Languages, RotateCcw, Check, Package, Share2, Image as ImageIcon } from 'lucide-react';
 import { api } from '../services/api';
 import { convert } from '../services/transliteration/index.js';
+import { acquireCameraStream } from '../services/cameraZoom.service';
+import {
+    MAX_APP_PACKAGE_BYTES,
+    isAppPackageFile,
+    getFileExtension,
+    formatFileSize,
+    encodeAppAttachmentContent,
+    shareAppAttachment,
+} from '../services/appShare.service';
 
 const EMOJI_CATEGORIES = {
     avatars: {
@@ -80,6 +89,9 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
     const [imagePreview, setImagePreview] = useState('');
     const [imageError, setImageError] = useState('');
     const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
+    const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
+    const [uploadProgress, setUploadProgress] = useState(0);
+    const [shareStatusMsg, setShareStatusMsg] = useState('');
     const [activeEmojiCat, setActiveEmojiCat] = useState('avatars');
     const [sending, setSending] = useState(false);
     const [isRecording, setIsRecording] = useState(false);
@@ -93,6 +105,8 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
     const textareaRef = useRef(null);
     const formRef = useRef(null);
     const fileInputRef = useRef(null);
+    const appFileInputRef = useRef(null);
+    const attachMenuRef = useRef(null);
     const emojiPickerRef = useRef(null);
     const typingTimeoutRef = useRef(null);
     const recorderRef = useRef(null);
@@ -120,6 +134,21 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         document.addEventListener('mousedown', handleOutsideClick);
         return () => document.removeEventListener('mousedown', handleOutsideClick);
     }, [isEmojiPickerOpen]);
+
+    useEffect(() => {
+        if (!isAttachMenuOpen) return undefined;
+        const handleOutsideClick = (event) => {
+            if (attachMenuRef.current && !attachMenuRef.current.contains(event.target)) {
+                setIsAttachMenuOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleOutsideClick);
+        document.addEventListener('touchstart', handleOutsideClick);
+        return () => {
+            document.removeEventListener('mousedown', handleOutsideClick);
+            document.removeEventListener('touchstart', handleOutsideClick);
+        };
+    }, [isAttachMenuOpen]);
 
     useEffect(() => {
         if (isCameraOpen && cameraVideoRef.current && cameraStreamRef.current) {
@@ -161,8 +190,8 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
     const openCamera = async () => {
         setImageError('');
         try {
-            cameraStreamRef.current = await navigator.mediaDevices.getUserMedia({
-                video: { facingMode: { ideal: 'environment' } },
+            cameraStreamRef.current = await acquireCameraStream({
+                facingMode: 'environment',
                 audio: false,
             });
             setIsCameraOpen(true);
@@ -379,15 +408,30 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
             if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 
             setIsEmojiPickerOpen(false);
+            setIsAttachMenuOpen(false);
             if (imageFile) {
-                const attachmentData = await new Promise((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onload = () => resolve(reader.result);
-                    reader.onerror = () => reject(new Error('Could not read that file.'));
-                    reader.readAsDataURL(imageFile);
-                });
-                const messageType = imageFile.type.startsWith('image/') ? 'image' : 'document';
-                await sendMessage(attachmentData, messageType, replyTo, imageFile.name);
+                if (isAppPackageFile(imageFile)) {
+                    setUploadProgress(5);
+                    const uploaded = await api.uploadAttachment(imageFile, {
+                        onProgress: (pct) => setUploadProgress(pct),
+                    });
+                    const encodedApp = encodeAppAttachmentContent({
+                        url: uploaded.fileUrl,
+                        fileName: uploaded.fileName || imageFile.name,
+                        fileSize: uploaded.fileSize || imageFile.size,
+                        ext: uploaded.extension || getFileExtension(imageFile.name),
+                    });
+                    await sendMessage(encodedApp, 'document', replyTo, imageFile.name);
+                } else {
+                    const attachmentData = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(reader.result);
+                        reader.onerror = () => reject(new Error('Could not read that file.'));
+                        reader.readAsDataURL(imageFile);
+                    });
+                    const messageType = imageFile.type.startsWith('image/') ? 'image' : 'document';
+                    await sendMessage(attachmentData, messageType, replyTo, imageFile.name);
+                }
             }
             if (textToSend) await sendMessage(textToSend, 'text', imageFile ? null : replyTo);
 
@@ -398,11 +442,14 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
             setCurrentDraftLang('');
             setImageFile(null);
             setImagePreview('');
+            setUploadProgress(0);
+            setShareStatusMsg('');
             setImageError('');
             onClearReply?.();
             if (textareaRef.current) textareaRef.current.style.height = 'auto';
         } catch (err) {
             console.error('Failed to submit message:', err);
+            setUploadProgress(0);
             setImageError(err.message || 'Failed to send message.');
         } finally {
             setSending(false);
@@ -437,22 +484,43 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
         const file = event.target.files?.[0];
         event.target.value = '';
         setImageError('');
+        setShareStatusMsg('');
+        setUploadProgress(0);
+        setIsAttachMenuOpen(false);
         if (!file) return;
         const isImage = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(file.type);
-        if (!isImage && !ALLOWED_DOCUMENT_TYPES.includes(file.type)) {
-            setImageError('Choose a JPG, PNG, GIF, WebP, PDF, TXT, DOC, DOCX, XLS, or XLSX file.');
+        const isApp = isAppPackageFile(file);
+        if (!isImage && !isApp && !ALLOWED_DOCUMENT_TYPES.includes(file.type)) {
+            setImageError('Choose an image, document, or App/APK (.apk, .xapk, .aab, .ipa, .exe, .dmg, .zip).');
             setImageFile(null);
             setImagePreview('');
             return;
         }
-        if (file.size > MAX_ATTACHMENT_SIZE) {
-            setImageError('Files must be 8 MB or smaller.');
+        const maxBytes = isApp ? MAX_APP_PACKAGE_BYTES : MAX_ATTACHMENT_SIZE;
+        if (file.size > maxBytes) {
+            setImageError(isApp ? 'App / APK files must be 100 MB or smaller.' : 'Files must be 8 MB or smaller.');
             setImageFile(null);
             setImagePreview('');
             return;
         }
         setImageFile(file);
-        setImagePreview(URL.createObjectURL(file));
+        setImagePreview(isImage ? URL.createObjectURL(file) : '');
+    };
+
+    const handleSharePendingApp = async () => {
+        if (!imageFile) return;
+        const res = await shareAppAttachment({
+            file: imageFile,
+            fileName: imageFile.name,
+            fileSize: imageFile.size,
+        });
+        if (res.shared) {
+            setShareStatusMsg('Shared!');
+            setTimeout(() => setShareStatusMsg(''), 2000);
+        } else if (!res.cancelled) {
+            setShareStatusMsg('Tap Send to share in chat');
+            setTimeout(() => setShareStatusMsg(''), 2500);
+        }
     };
 
     return (
@@ -529,10 +597,49 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                         </div>
                     )}
                     {imageFile && (
-                        <div className="composer-image-preview">
-                            {imageFile.type.startsWith('image/') ? <img src={imagePreview} alt="Selected image preview" /> : <FileText size={24} />}
-                            <span>{imageFile.name}</span>
-                            <button type="button" className="composer-btn" onClick={() => { setImageFile(null); setImagePreview(''); }} aria-label="Remove image">
+                        <div className={`composer-image-preview ${isAppPackageFile(imageFile) ? 'composer-app-preview' : ''}`}>
+                            {imageFile.type.startsWith('image/') ? (
+                                <img src={imagePreview} alt="Selected image preview" />
+                            ) : isAppPackageFile(imageFile) ? (
+                                <div className="composer-app-badge">
+                                    <Package size={20} />
+                                    <span>{(getFileExtension(imageFile.name) || 'APK').toUpperCase()}</span>
+                                </div>
+                            ) : (
+                                <FileText size={24} />
+                            )}
+                            <div className="composer-file-meta">
+                                <span className="composer-file-name">{imageFile.name}</span>
+                                <span className="composer-file-size">
+                                    {sending && uploadProgress > 0
+                                        ? `Uploading… ${uploadProgress}%`
+                                        : shareStatusMsg || formatFileSize(imageFile.size) || 'Ready to send'}
+                                </span>
+                                {sending && uploadProgress > 0 && (
+                                    <div className="composer-upload-bar" aria-hidden="true">
+                                        <div style={{ width: `${uploadProgress}%` }} />
+                                    </div>
+                                )}
+                            </div>
+                            {isAppPackageFile(imageFile) && (
+                                <button
+                                    type="button"
+                                    className="composer-btn composer-share-app-btn"
+                                    onClick={handleSharePendingApp}
+                                    disabled={sending}
+                                    title="Share APK / App"
+                                    aria-label="Share APK or App"
+                                >
+                                    <Share2 size={15} />
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="composer-btn"
+                                onClick={() => { setImageFile(null); setImagePreview(''); setUploadProgress(0); setShareStatusMsg(''); }}
+                                disabled={sending}
+                                aria-label="Remove attachment"
+                            >
                                 <X size={16} />
                             </button>
                         </div>
@@ -625,19 +732,55 @@ export const MessageInput = ({ replyTo, onClearReply }) => {
                     <input
                         ref={fileInputRef}
                         type="file"
-                        accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.apk,.xapk,.apks,.aab,.ipa,.exe,.msi,.dmg,.zip"
                         onChange={handleImageSelect}
                         hidden
                     />
-                    <button
-                        type="button"
-                        className="composer-btn"
-                        onClick={() => fileInputRef.current?.click()}
-                        title="Attach image, GIF, or document"
-                        aria-label="Attach image, GIF, or document"
-                    >
-                        <Paperclip size={20} />
-                    </button>
+                    <input
+                        ref={appFileInputRef}
+                        type="file"
+                        accept=".apk,.xapk,.apks,.aab,.ipa,.exe,.msi,.dmg,.appimage,.deb,.rpm,.zip,application/vnd.android.package-archive,application/octet-stream"
+                        onChange={handleImageSelect}
+                        hidden
+                    />
+                    <div className="composer-attach-wrap" ref={attachMenuRef}>
+                        <button
+                            type="button"
+                            className={`composer-btn ${isAttachMenuOpen ? 'active' : ''}`}
+                            onClick={() => setIsAttachMenuOpen((open) => !open)}
+                            title="Attach photo, document, or App / APK"
+                            aria-label="Attach photo, document, or App / APK"
+                            aria-expanded={isAttachMenuOpen}
+                        >
+                            <Paperclip size={20} />
+                        </button>
+                        {isAttachMenuOpen && (
+                            <div className="composer-attach-menu" role="menu">
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                        setIsAttachMenuOpen(false);
+                                        fileInputRef.current?.click();
+                                    }}
+                                >
+                                    <ImageIcon size={16} />
+                                    <span>Photo / Document</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                        setIsAttachMenuOpen(false);
+                                        appFileInputRef.current?.click();
+                                    }}
+                                >
+                                    <Package size={16} />
+                                    <span>App / APK (up to 100 MB)</span>
+                                </button>
+                            </div>
+                        )}
+                    </div>
                     <button type="button" className="composer-btn" onClick={openCamera} title="Capture photo with camera" aria-label="Capture photo with camera">
                         <Camera size={20} />
                     </button>

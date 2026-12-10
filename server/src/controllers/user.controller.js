@@ -8,6 +8,7 @@ import {
   unregisterBackgroundStream,
   getPendingCallForUser,
   declinePendingCallFromBackground,
+  getCurrentAppRelease,
 } from '../socket/socket.js';
 
 const getOrCreateConversation = async (userId, otherUserId) => {
@@ -551,7 +552,8 @@ export const streamBackgroundPresence = (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  res.write(`event: connected\ndata: ${JSON.stringify({ userId, online: true })}\n\n`);
+  const release = getCurrentAppRelease();
+  res.write(`event: connected\ndata: ${JSON.stringify({ userId, online: true, appVersion: release.version, updateMessage: release.message })}\n\n`);
   registerBackgroundStream(userId, res);
 
   // Keep NAT / proxy / mobile data connection alive every 20s

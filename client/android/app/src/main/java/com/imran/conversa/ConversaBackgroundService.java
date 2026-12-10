@@ -41,6 +41,7 @@ public class ConversaBackgroundService extends Service {
     public static final String KEY_API_ORIGIN = "api_origin";
     public static final String KEY_USER_ID = "user_id";
     public static final String KEY_TOKEN = "token";
+    public static final String KEY_LAST_APP_VERSION = "last_app_version";
 
     public static final String ACTION_START = "com.imran.conversa.ACTION_START_PRESENCE";
     public static final String ACTION_STOP = "com.imran.conversa.ACTION_STOP_PRESENCE";
@@ -51,8 +52,11 @@ public class ConversaBackgroundService extends Service {
 
     private static final String PRESENCE_CHANNEL_ID = "conversa_background_presence";
     private static final String CALL_CHANNEL_ID = "conversa_incoming_calls";
+    private static final String MESSAGE_CHANNEL_ID = "conversa_messages";
     private static final int FOREGROUND_NOTIFICATION_ID = 4200;
     private static final int INCOMING_CALL_NOTIFICATION_ID = 4201;
+    private static final int APP_UPDATE_NOTIFICATION_ID = 4205;
+    private static final int MESSAGE_NOTIFICATION_BASE_ID = 4300;
 
     private volatile boolean isRunning = false;
     private volatile boolean isNetworkAvailable = false;
@@ -210,6 +214,16 @@ public class ConversaBackgroundService extends Service {
         callChannel.enableVibration(true);
         callChannel.setSound(null, null);
         manager.createNotificationChannel(callChannel);
+
+        NotificationChannel messageChannel = new NotificationChannel(
+                MESSAGE_CHANNEL_ID,
+                "Messages",
+                NotificationManager.IMPORTANCE_HIGH
+        );
+        messageChannel.setDescription("Notifications for messages received while Conversa is closed or offline");
+        messageChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        messageChannel.enableVibration(true);
+        manager.createNotificationChannel(messageChannel);
     }
 
     private Notification buildPresenceNotification() {
@@ -409,6 +423,105 @@ public class ConversaBackgroundService extends Service {
                 showBackgroundIncomingCall(callId, callerName, callType, isGroup);
             } else if ("call_ended".equals(eventName)) {
                 stopBackgroundCallAlert();
+            } else if ("new_message".equals(eventName)) {
+                String senderName = obj.optString("senderName", "Conversa");
+                String preview = obj.optString("preview", "You received a new message");
+                String senderId = obj.optString("senderId", "default");
+                showBackgroundMessageNotification(senderName, preview, senderId);
+            } else if ("app_update".equals(eventName)) {
+                String version = obj.optString("version", "");
+                String message = obj.optString("message", "Conversa has been updated with new features!");
+                handleRemoteAppVersion(version, message, true);
+            } else if ("connected".equals(eventName)) {
+                String version = obj.optString("appVersion", "");
+                String message = obj.optString("updateMessage", "Conversa has been updated with new features!");
+                handleRemoteAppVersion(version, message, false);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void handleRemoteAppVersion(String version, String message, boolean forceNotify) {
+        if (version == null || version.isEmpty()) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String previousVersion = prefs.getString(KEY_LAST_APP_VERSION, "");
+        if (previousVersion == null || previousVersion.isEmpty()) {
+            prefs.edit().putString(KEY_LAST_APP_VERSION, version).apply();
+            if (!forceNotify) return;
+        }
+        if (!forceNotify && version.equals(previousVersion)) return;
+        prefs.edit().putString(KEY_LAST_APP_VERSION, version).apply();
+        showAppUpdateNotification(version, message);
+    }
+
+    private void showAppUpdateNotification(String version, String message) {
+        try {
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            Intent openIntent = new Intent(this, MainActivity.class);
+            openIntent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            );
+            PendingIntent openPending = PendingIntent.getActivity(this, APP_UPDATE_NOTIFICATION_ID, openIntent, pendingFlags);
+
+            String title = "Conversa Updated";
+            String body = (message != null && !message.isEmpty())
+                    ? message
+                    : "A new version of Conversa is available. Tap to open.";
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
+                    .setSmallIcon(getApplicationInfo().icon)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                    .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setAutoCancel(true)
+                    .setContentIntent(openPending);
+
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.notify(APP_UPDATE_NOTIFICATION_ID, builder.build());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void showBackgroundMessageNotification(String senderName, String preview, String senderId) {
+        try {
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            Intent openIntent = new Intent(this, MainActivity.class);
+            openIntent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            );
+            int notifId = MESSAGE_NOTIFICATION_BASE_ID + Math.abs((senderId != null ? senderId : "msg").hashCode() % 500);
+            PendingIntent openPending = PendingIntent.getActivity(this, notifId, openIntent, pendingFlags);
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
+                    .setSmallIcon(getApplicationInfo().icon)
+                    .setContentTitle(senderName != null && !senderName.isEmpty() ? senderName : "Conversa")
+                    .setContentText(preview != null && !preview.isEmpty() ? preview : "You received a new message")
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setAutoCancel(true)
+                    .setContentIntent(openPending);
+
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.notify(notifId, builder.build());
             }
         } catch (Exception ignored) {
         }

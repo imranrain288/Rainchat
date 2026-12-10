@@ -11,8 +11,9 @@ const __dirname = path.dirname(__filename);
 dotenv.config();
 dotenv.config({ path: path.join(__dirname, '../.env') });
 
-import { app, server } from './socket/socket.js';
+import { app, server, getCurrentAppRelease, broadcastAppUpdate } from './socket/socket.js';
 import { connectDB } from './config/db.js';
+import { protectRoute } from './middleware/auth.middleware.js';
 
 import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
@@ -43,10 +44,10 @@ if (!fs.existsSync(uploadsDir)) {
 }
 
 // Middleware
-// Story routes parse their own larger JSON body (video up to 50 MB, photo up to 15 MB)
+// Story routes and raw binary attachment uploads handle their own large bodies (up to 100 MB for APK/app packages)
 const defaultJsonParser = express.json({ limit: '25mb' });
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api/stories')) return next();
+  if (req.path.startsWith('/api/stories') || req.path.startsWith('/api/messages/upload-attachment')) return next();
   return defaultJsonParser(req, res, next);
 });
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
@@ -69,9 +70,26 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     status: 'ok',
     service: 'MERN Messaging Server',
-    version: '2.0.0',
+    version: getCurrentAppRelease().version,
     timestamp: new Date(),
   });
+});
+
+app.get('/api/app-version', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json({
+    success: true,
+    ...getCurrentAppRelease(),
+  });
+});
+
+app.post('/api/app-version/notify', protectRoute, (req, res) => {
+  const { version, message } = req.body || {};
+  const release = broadcastAppUpdate({
+    version: version || `${getCurrentAppRelease().version}-${Date.now()}`,
+    message: message || 'Conversa has been updated with new features and improvements.',
+  });
+  res.status(200).json({ success: true, release });
 });
 
 app.use('/api', async (req, res, next) => {
@@ -86,8 +104,21 @@ app.use('/api', async (req, res, next) => {
   }
 });
 
-// Serve static uploads
-app.use('/uploads', express.static(uploadsDir));
+// Serve static uploads (with proper APK/app MIME and download headers)
+app.use(
+  '/uploads',
+  express.static(uploadsDir, {
+    setHeaders: (res, filePath) => {
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext === '.apk') {
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+      } else if (['.xapk', '.apks', '.aab', '.ipa', '.exe', '.msi', '.dmg', '.appimage', '.deb', '.rpm', '.zip'].includes(ext)) {
+        res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+      }
+    },
+  })
+);
 
 // API Routes
 app.use('/api/auth', authRoutes);

@@ -249,6 +249,44 @@ export const updateProfile = async (req, res) => {
     for (const field of ['fullName', 'bio', 'avatar', 'displayPreference']) {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
     }
+    if (req.body.username !== undefined) {
+      const normalizedUsername = String(req.body.username || '')
+        .trim()
+        .replace(/^@+/, '')
+        .toLowerCase();
+      if (normalizedUsername.length < 3) {
+        return res.status(400).json({ success: false, message: 'Username must be at least 3 characters.' });
+      }
+      if (!/^[a-zA-Z]+$/.test(normalizedUsername)) {
+        return res.status(400).json({ success: false, message: 'Username must contain only letters with no spaces or numbers.' });
+      }
+      const existingUsernameOwner = await User.findOne({
+        _id: { $ne: req.user._id },
+        username: normalizedUsername,
+      });
+      if (existingUsernameOwner) {
+        return res.status(409).json({ success: false, message: 'This username is already taken.' });
+      }
+      updates.username = normalizedUsername;
+    }
+    if (req.body.email !== undefined) {
+      const normalizedEmail = String(req.body.email || '').trim().toLowerCase();
+      const emailRegex = /^[a-zA-Z][a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+      if (!emailRegex.test(normalizedEmail)) {
+        return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+      }
+      const existingEmailOwner = await User.findOne({
+        _id: { $ne: req.user._id },
+        email: normalizedEmail,
+      });
+      if (existingEmailOwner) {
+        return res.status(409).json({ success: false, message: 'This email address is already registered to another account.' });
+      }
+      updates.email = normalizedEmail;
+    }
+    if (updates.bio !== undefined) {
+      updates.bio = String(updates.bio || '').trim().slice(0, 120);
+    }
     if (req.body.phone !== undefined) {
       const rawPhone = String(req.body.phone || '').trim();
       if (!rawPhone) {
@@ -299,10 +337,25 @@ export const updateProfile = async (req, res) => {
       runValidators: true,
     }).select('-password -resetPasswordOtp -resetPasswordOtpExpires');
 
+    if (user) {
+      io.emit('userProfileUpdated', {
+        userId: user._id.toString(),
+        fullName: user.fullName,
+        username: user.username,
+        email: user.email,
+        phone: user.phone || '',
+        bio: user.bio || '',
+        avatar: user.avatar || '',
+      });
+    }
+
     return res.status(200).json({ success: true, user });
   } catch (error) {
     if (error.name === 'ValidationError') {
       return res.status(400).json({ success: false, message: error.message });
+    }
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Username, email, or phone is already in use.' });
     }
     console.error('Error in updateProfile:', error);
     return res.status(500).json({ success: false, message: 'Failed to update profile.' });

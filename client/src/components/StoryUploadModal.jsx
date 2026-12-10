@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
+import { acquireCameraStream } from '../services/cameraZoom.service';
 import {
   MAX_STORY_VIDEO_SECONDS,
   DEFAULT_STORY_IMAGE_SECONDS,
@@ -193,8 +194,8 @@ export const StoryUploadModal = ({ isOpen, onClose, onPublished }) => {
         return;
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facingMode }, width: { ideal: 720 }, height: { ideal: 1280 } },
+        const stream = await acquireCameraStream({
+          facingMode,
           audio: cameraCaptureType === 'video',
         });
         if (cancelled) {

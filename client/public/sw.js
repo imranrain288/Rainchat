@@ -17,17 +17,24 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+self.addEventListener('message', (event) => {
+  if (event?.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never cache API, Socket.IO, or cross-origin requests
+  // Never cache API, Socket.IO, version manifest, or cross-origin requests
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/socket.io/') ||
-    url.pathname.startsWith('/uploads/')
+    url.pathname.startsWith('/uploads/') ||
+    url.pathname.endsWith('/version.json')
   ) {
     return;
   }

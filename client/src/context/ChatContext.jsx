@@ -17,6 +17,12 @@ import {
   removeLocalScheduledMessage,
   claimDueLocalScheduledMessages,
 } from '../services/pollAndSchedule.service';
+import {
+  getNotifiedMessageIds,
+  markMessagesNotified,
+  findUnnotifiedOfflineConversations,
+  showBrowserMessageNotification,
+} from '../services/messageNotification.service';
 
 const ChatContext = createContext(null);
 
@@ -48,6 +54,35 @@ export const ChatProvider = ({ children }) => {
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [typingUsers, setTypingUsers] = useState({}); // { [userId]: boolean }
+  const [messageNotification, setMessageNotification] = useState(null);
+  const notifTimeoutRef = useRef(null);
+  const selectedUserRef = useRef(null);
+
+  const dismissMessageNotification = useCallback(() => {
+    if (notifTimeoutRef.current) {
+      clearTimeout(notifTimeoutRef.current);
+      notifTimeoutRef.current = null;
+    }
+    setMessageNotification(null);
+  }, []);
+
+  const triggerMessageNotification = useCallback((payload) => {
+    if (!payload) return;
+    if (notifTimeoutRef.current) clearTimeout(notifTimeoutRef.current);
+    setMessageNotification(payload);
+    notifTimeoutRef.current = setTimeout(() => {
+      setMessageNotification(null);
+      notifTimeoutRef.current = null;
+    }, 6500);
+  }, []);
+
+  useEffect(() => {
+    selectedUserRef.current = selectedUser;
+  }, [selectedUser]);
+
+  useEffect(() => () => {
+    if (notifTimeoutRef.current) clearTimeout(notifTimeoutRef.current);
+  }, []);
 
   const displayPreference = user?.displayPreference || 'original';
   const messagesRef = useRef([]);
@@ -247,13 +282,56 @@ export const ChatProvider = ({ children }) => {
             // Ignore quota errors
           }
         }
+
+        // Notify user about unread messages received while offline
+        if (!search && user?._id) {
+          const notifiedIds = getNotifiedMessageIds(user._id);
+          const unnotified = findUnnotifiedOfflineConversations(
+            sorted,
+            user._id,
+            notifiedIds,
+            selectedUserRef.current?._id
+          );
+          if (unnotified.length > 0) {
+            markMessagesNotified(
+              user._id,
+              unnotified.map((c) => c.lastMessage._id)
+            );
+            const topConv = unnotified[0];
+            const totalUnread = unnotified.reduce((sum, c) => sum + (c.unreadCount || 1), 0);
+            const title =
+              unnotified.length === 1
+                ? topConv.fullName || 'New message'
+                : `${totalUnread} new messages received`;
+            const body =
+              unnotified.length === 1
+                ? (topConv.unreadCount > 1
+                    ? `${topConv.unreadCount} new messages • ${topConv.lastMessage.content || 'New message'}`
+                    : topConv.lastMessage.content || 'You received a message')
+                : `From ${unnotified.slice(0, 2).map((c) => c.fullName).join(', ')}${unnotified.length > 2 ? ` +${unnotified.length - 2} more` : ''}`;
+
+            triggerMessageNotification({
+              id: String(topConv.lastMessage._id),
+              title,
+              body,
+              conversation: topConv,
+              unreadCount: totalUnread,
+            });
+            showBrowserMessageNotification({
+              title,
+              body,
+              tag: `conversa-offline-${topConv._id}`,
+              onClick: () => setSelectedUser(topConv),
+            });
+          }
+        }
       }
     } catch (err) {
       console.error('Failed to load registered users:', err);
     } finally {
       if (!silent) setLoadingUsers(false);
     }
-  }, [user, readHiddenChatIds, getCachedUsersKey]);
+  }, [user, readHiddenChatIds, getCachedUsersKey, triggerMessageNotification]);
 
   // Initial fetch & automatic background refresh of registered users
   useEffect(() => {
@@ -486,6 +564,50 @@ export const ChatProvider = ({ children }) => {
         unhideChatLocally(msgSenderId);
       }
 
+      // Show notification when receiving a message while tab is hidden or another chat is open
+      if (msgSenderId && msgSenderId !== myId) {
+        const targetChatId = msgConversationId || msgSenderId;
+        const isViewingSenderChat = selectedId && (selectedId === msgSenderId || selectedId === msgConversationId);
+        const isPageHidden = typeof document !== 'undefined' && document.hidden;
+        if (!isViewingSenderChat || isPageHidden) {
+          markMessagesNotified(myId, [newMsg._id]);
+          const matchedConv = usersRef.current.find(
+            (u) => String(u._id) === targetChatId || String(u._id) === msgSenderId
+          );
+          const notifTitle = matchedConv?.fullName || newMsg.senderName || 'New message';
+          const notifBody =
+            newMsg.messageType === 'image'
+              ? 'Sent a photo'
+              : newMsg.messageType === 'document'
+              ? 'Sent a document'
+              : newMsg.messageType === 'audio'
+              ? 'Sent a voice message'
+              : newMsg.messageType === 'call'
+              ? `Missed ${newMsg.callType || 'audio'} call`
+              : formatSpecialPreviewContent(newMsg.content, newMsg.messageType) || 'New message';
+
+          if (!isViewingSenderChat) {
+            triggerMessageNotification({
+              id: String(newMsg._id),
+              title: notifTitle,
+              body: notifBody,
+              conversation: matchedConv || null,
+              unreadCount: 1,
+            });
+          }
+          if (isPageHidden) {
+            showBrowserMessageNotification({
+              title: notifTitle,
+              body: notifBody,
+              tag: `conversa-msg-${targetChatId}`,
+              onClick: () => {
+                if (matchedConv) setSelectedUser(matchedConv);
+              },
+            });
+          }
+        }
+      }
+
       // Update sidebar conversation list order and snippet
       setUsers((prevUsers) => {
         const userIndex = prevUsers.findIndex(
@@ -690,7 +812,41 @@ export const ChatProvider = ({ children }) => {
       );
     };
 
+    const handleUserLastSeen = ({ userId: targetUserId, lastSeen }) => {
+      if (!targetUserId || !lastSeen) return;
+      const targetStr = String(targetUserId);
+      setUsers((prev) =>
+        prev.map((u) => (String(u._id) === targetStr ? { ...u, lastSeen, status: 'offline' } : u))
+      );
+      setSelectedUser((current) =>
+        current && String(current._id) === targetStr
+          ? { ...current, lastSeen, status: 'offline' }
+          : current
+      );
+    };
+
+    const handleUserProfileUpdated = ({ userId: targetUserId, fullName, username, email, phone, bio, avatar }) => {
+      if (!targetUserId) return;
+      const targetStr = String(targetUserId);
+      const patch = {
+        ...(fullName !== undefined ? { fullName } : {}),
+        ...(username !== undefined ? { username } : {}),
+        ...(email !== undefined ? { email } : {}),
+        ...(phone !== undefined ? { phone } : {}),
+        ...(bio !== undefined ? { bio } : {}),
+        ...(avatar !== undefined ? { avatar } : {}),
+      };
+      setUsers((prev) =>
+        prev.map((u) => (String(u._id) === targetStr ? { ...u, ...patch } : u))
+      );
+      setSelectedUser((current) =>
+        current && String(current._id) === targetStr ? { ...current, ...patch } : current
+      );
+    };
+
     socket.on('newMessage', handleNewMessage);
+    socket.on('userLastSeen', handleUserLastSeen);
+    socket.on('userProfileUpdated', handleUserProfileUpdated);
     socket.on('scheduledMessageExecuted', handleScheduledMessageExecuted);
     socket.on('pollUpdated', handlePollUpdated);
     socket.on('groupCreated', handleGroupCreated);
@@ -709,6 +865,8 @@ export const ChatProvider = ({ children }) => {
 
     return () => {
       socket.off('newMessage', handleNewMessage);
+      socket.off('userLastSeen', handleUserLastSeen);
+      socket.off('userProfileUpdated', handleUserProfileUpdated);
       socket.off('scheduledMessageExecuted', handleScheduledMessageExecuted);
       socket.off('pollUpdated', handlePollUpdated);
       socket.off('groupCreated', handleGroupCreated);
@@ -1368,6 +1526,8 @@ export const ChatProvider = ({ children }) => {
         loadingUsers,
         loadingMessages,
         typingUsers,
+        messageNotification,
+        dismissMessageNotification,
         loadUsers,
         createGroup,
         recordMissedCall,

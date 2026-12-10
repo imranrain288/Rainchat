@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, MonitorOff, MonitorUp, Phone, PhoneOff, Video, VideoOff, LockKeyhole, UsersRound, SwitchCamera, X } from 'lucide-react';
+import { Mic, MicOff, MonitorOff, MonitorUp, Phone, PhoneOff, Video, VideoOff, LockKeyhole, UsersRound, SwitchCamera, Maximize2, X } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 
 export const CallOverlay = () => {
@@ -11,6 +11,7 @@ export const CallOverlay = () => {
     clearCallError,
     isMuted,
     cameraEnabled,
+    cameraFacingMode,
     acceptCall,
     declineCall,
     endCall,
@@ -149,6 +150,7 @@ export const CallOverlay = () => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
     dragStartRef.current = {
+      pointerId: event.pointerId,
       pointerX: event.clientX,
       pointerY: event.clientY,
       left: rect.left,
@@ -160,10 +162,12 @@ export const CallOverlay = () => {
 
   const movePreviewDrag = (event) => {
     const drag = dragStartRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     const deltaX = event.clientX - drag.pointerX;
     const deltaY = event.clientY - drag.pointerY;
-    if (Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5) drag.moved = true;
+    // Allow slight finger jitter (~14px) on mobile touchscreens so taps reliably open full screen
+    if (!drag.moved && Math.hypot(deltaX, deltaY) < 14) return;
+    drag.moved = true;
     const width = event.currentTarget.offsetWidth;
     const height = event.currentTarget.offsetHeight;
     setLocalPreviewPosition({
@@ -173,10 +177,24 @@ export const CallOverlay = () => {
   };
 
   const endPreviewDrag = (event) => {
-    const moved = dragStartRef.current?.moved;
+    const drag = dragStartRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const moved = drag.moved;
     dragStartRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    if (!moved) setIsLocalVideoExpanded(true);
+    try {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    if (!moved) {
+      setIsLocalVideoExpanded(true);
+    }
+  };
+
+  const cancelPreviewDrag = (event) => {
+    if (dragStartRef.current?.pointerId === event.pointerId) {
+      dragStartRef.current = null;
+    }
   };
 
   // Remote audio binding for audio-only calls
@@ -231,9 +249,11 @@ export const CallOverlay = () => {
                 </div>
               ) : (
                 <span className="video-call-peer-status">
-                  {call.status === 'ringing'
-                    ? (call.isGroup ? 'Calling group members…' : 'Ringing…')
-                    : 'Connecting…'}
+                  {call.status === 'calling'
+                    ? 'Calling…'
+                    : call.status === 'ringing'
+                      ? 'Ringing…'
+                      : 'Connecting…'}
                 </span>
               )}
             </div>
@@ -254,8 +274,8 @@ export const CallOverlay = () => {
             onPointerDown={beginPreviewDrag}
             onPointerMove={movePreviewDrag}
             onPointerUp={endPreviewDrag}
-            onPointerCancel={endPreviewDrag}
-            title="Tap to expand. Drag to move."
+            onPointerCancel={cancelPreviewDrag}
+            title="Tap to open full screen. Drag to move."
             role="button"
             tabIndex={0}
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setIsLocalVideoExpanded(true); }}
@@ -263,11 +283,16 @@ export const CallOverlay = () => {
           >
             <video
               ref={setLocalVideoNode}
-              className="call-local-video"
+              className={`call-local-video ${cameraFacingMode === 'user' ? 'is-mirrored' : ''}`}
               autoPlay
               muted
               playsInline
             />
+            {cameraEnabled && (
+              <span className="call-local-expand-badge" aria-hidden="true">
+                <Maximize2 size={12} />
+              </span>
+            )}
             {!cameraEnabled && (
               <div className="call-local-video-off">
                 <VideoOff size={20} />
@@ -278,8 +303,24 @@ export const CallOverlay = () => {
 
           {isLocalVideoExpanded && (
             <div className="local-video-fullscreen" role="dialog" aria-modal="true" aria-label="Your full-screen video" onClick={() => setIsLocalVideoExpanded(false)}>
-              <video ref={setExpandedLocalVideoNode} className="local-video-fullscreen-feed" autoPlay muted playsInline />
-              <button type="button" className="local-video-fullscreen-close" onClick={() => setIsLocalVideoExpanded(false)} aria-label="Close full-screen video"><X size={22} /></button>
+              <video
+                ref={setExpandedLocalVideoNode}
+                className={`local-video-fullscreen-feed ${cameraFacingMode === 'user' ? 'is-mirrored' : ''}`}
+                autoPlay
+                muted
+                playsInline
+              />
+              <button
+                type="button"
+                className="local-video-fullscreen-close"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setIsLocalVideoExpanded(false);
+                }}
+                aria-label="Close full-screen video"
+              >
+                <X size={22} />
+              </button>
               <span>Tap anywhere to return to the call</span>
             </div>
           )}
@@ -352,9 +393,11 @@ export const CallOverlay = () => {
                 </div>
               ) : (
                 <p className="call-status-text">
-                  {call.status === 'ringing'
-                    ? (call.isGroup ? 'Calling group members…' : 'Ringing…')
-                    : 'Connecting…'}
+                  {call.status === 'calling'
+                    ? 'Calling…'
+                    : call.status === 'ringing'
+                      ? 'Ringing…'
+                      : 'Connecting…'}
                 </p>
               )}
             </div>

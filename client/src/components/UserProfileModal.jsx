@@ -65,7 +65,10 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
   const { user, updateProfile, deleteAccount } = useAuth();
 
   const [fullName, setFullName] = useState(user?.fullName || '');
+  const [username, setUsername] = useState(user?.username || '');
+  const [email, setEmail] = useState(user?.email || '');
   const [phone, setPhone] = useState(user?.phone || '');
+  const [bio, setBio] = useState(user?.bio || '');
   const [avatar, setAvatar] = useState(user?.avatar || '');
   const [displayPreference, setDisplayPreference] = useState(
     user?.displayPreference || 'original'
@@ -104,7 +107,10 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
   useEffect(() => {
     if (isOpen && user) {
       setFullName(user.fullName || '');
+      setUsername(user.username || '');
+      setEmail(user.email || '');
       setPhone(user.phone || '');
+      setBio(user.bio || '');
       setAvatar(user.avatar || '');
       setDisplayPreference(user.displayPreference || 'original');
       setProfileError('');
@@ -113,7 +119,7 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
     } else if (!isOpen) {
       closeCropper();
     }
-  }, [isOpen, user?.fullName, user?.phone, user?.avatar, user?.displayPreference]);
+  }, [isOpen, user?.fullName, user?.username, user?.email, user?.phone, user?.bio, user?.avatar, user?.displayPreference]);
 
   if (!isOpen || !user) return null;
 
@@ -255,6 +261,18 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
       return;
     }
 
+    const cleanedUsername = username.trim().replace(/^@+/, '').toLowerCase();
+    if (cleanedUsername.length < 3 || !/^[a-zA-Z]+$/.test(cleanedUsername)) {
+      setProfileError('Username must be at least 3 letters with no spaces or numbers.');
+      return;
+    }
+
+    const cleanedEmail = email.trim().toLowerCase();
+    if (!/^[a-zA-Z][a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleanedEmail)) {
+      setProfileError('Please enter a valid email address.');
+      return;
+    }
+
     const trimmedPhone = phone.trim();
     if (trimmedPhone && !isValidPhone(trimmedPhone)) {
       setProfileError('Phone number must contain between 7 and 15 digits.');
@@ -265,7 +283,10 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
     try {
       await updateProfile({
         fullName: trimmedName,
+        username: cleanedUsername,
+        email: cleanedEmail,
         phone: trimmedPhone ? normalizePhone(trimmedPhone) : '',
+        bio: bio.trim().slice(0, 120),
         avatar,
         displayPreference,
       });
@@ -484,24 +505,26 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
               </div>
 
               <div className="form-group">
-                <label className="form-label">Username (Immutable)</label>
+                <label className="form-label">Username</label>
                 <input
                   type="text"
                   className="text-input"
-                  style={{ opacity: 0.65 }}
-                  value={`@${user.username}`}
-                  disabled
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value.replace(/^@+/, ''))}
+                  placeholder="username"
+                  required
                 />
               </div>
 
               <div className="form-group">
-                <label className="form-label">Email (Immutable)</label>
+                <label className="form-label">Email</label>
                 <input
-                  type="text"
+                  type="email"
                   className="text-input"
-                  style={{ opacity: 0.65 }}
-                  value={user.email || ''}
-                  disabled
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  required
                 />
               </div>
 
@@ -514,6 +537,18 @@ export const UserProfileModal = ({ isOpen, onClose }) => {
                   onChange={(e) => setPhone(e.target.value)}
                   maxLength={24}
                   placeholder="Add your phone number"
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Bio</label>
+                <input
+                  type="text"
+                  className="text-input"
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  maxLength={120}
+                  placeholder="Write a short bio..."
                 />
               </div>
 

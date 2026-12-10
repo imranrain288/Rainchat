@@ -1,10 +1,114 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { Message } from '../models/Message.js';
 import { Conversation } from '../models/Conversation.js';
-import { getUserRoom, isUserOnline, io } from '../socket/socket.js';
+import { getUserRoom, hasActiveForegroundSocket, isUserOnline, pushBackgroundEvent, io } from '../socket/socket.js';
 import { User } from '../models/User.js';
 import { sendOfflineMessageEmail } from '../services/email.service.js';
 import { applyMessageTransliteration, convert, convertAsync } from '../services/transliteration/index.js';
 import { analyzeMessageContent } from '../services/spamFilter.service.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const APPS_UPLOAD_DIR = path.join(__dirname, '../../uploads/apps');
+const MAX_APP_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+  'apk', 'xapk', 'apks', 'aab', 'ipa', 'exe', 'msi', 'dmg', 'appimage', 'deb', 'rpm', 'zip',
+  'pdf', 'txt', 'doc', 'docx', 'xls', 'xlsx',
+]);
+
+// @desc Stream-upload an APK, app package, or large document to disk (up to 100 MB)
+// @route POST /api/messages/upload-attachment
+export const uploadMessageAttachment = (req, res) => {
+  try {
+    let rawName = 'app-package.apk';
+    if (typeof req.headers['x-file-name'] === 'string' && req.headers['x-file-name'].trim()) {
+      try {
+        rawName = decodeURIComponent(req.headers['x-file-name'].trim());
+      } catch {
+        rawName = req.headers['x-file-name'].trim();
+      }
+    }
+    const baseName = path.basename(rawName).slice(0, 180) || 'app-package.apk';
+    const ext = path.extname(baseName).replace(/^\./, '').toLowerCase();
+    if (!ext || !ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Unsupported file type. Upload APK, XAPK, AAB, IPA, EXE, MSI, DMG, ZIP, or standard documents.',
+      });
+    }
+
+    const declaredLength = Number(req.headers['content-length'] || 0);
+    if (declaredLength > MAX_APP_UPLOAD_BYTES) {
+      return res.status(413).json({
+        success: false,
+        message: 'App / APK file must be 100 MB or smaller.',
+      });
+    }
+
+    fs.mkdirSync(APPS_UPLOAD_DIR, { recursive: true });
+    const safeStem = path
+      .basename(baseName, path.extname(baseName))
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 60) || 'app';
+    const storedName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeStem}.${ext}`;
+    const destPath = path.join(APPS_UPLOAD_DIR, storedName);
+    const writeStream = fs.createWriteStream(destPath);
+
+    let totalBytes = 0;
+    let settled = false;
+
+    const failUpload = (status, message) => {
+      if (settled) return;
+      settled = true;
+      writeStream.destroy();
+      fs.unlink(destPath, () => {});
+      if (!res.headersSent) {
+        res.status(status).json({ success: false, message });
+      }
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_APP_UPLOAD_BYTES) {
+        failUpload(413, 'App / APK file must be 100 MB or smaller.');
+        req.pause();
+        return;
+      }
+      writeStream.write(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      writeStream.end(() => {
+        if (settled) return;
+        if (totalBytes === 0) {
+          failUpload(400, 'Uploaded file was empty.');
+          return;
+        }
+        settled = true;
+        res.status(201).json({
+          success: true,
+          fileUrl: `/uploads/apps/${storedName}`,
+          fileName: baseName,
+          fileSize: totalBytes,
+          extension: ext,
+        });
+      });
+    });
+
+    req.on('error', () => failUpload(500, 'Upload interrupted. Please try again.'));
+    writeStream.on('error', () => failUpload(500, 'Failed to save uploaded file.'));
+  } catch (error) {
+    console.error('Error in uploadMessageAttachment:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: 'Failed to upload app package.' });
+    }
+  }
+};
 
 const emitToMessageParticipants = (message, event, payload) => {
   [message.senderId, message.receiverId].filter(Boolean).forEach((participantId) => {
@@ -159,6 +263,21 @@ export const sendGroupMessage = async (req, res) => {
       if (socketId) {
         io.to(socketId).emit('newMessage', applyMessageTransliteration(messagePayload, participantPref));
       }
+      if (!hasActiveForegroundSocket(participantId)) {
+        const preview =
+          messageType === 'image' ? 'Sent a photo'
+            : messageType === 'audio' ? 'Sent a voice message'
+              : messageType === 'document' ? 'Sent a document'
+                : encryption ? 'Sent a new message' : content.trim().slice(0, 100);
+        pushBackgroundEvent(participantId, 'new_message', {
+          messageId: newMessage._id.toString(),
+          senderId: req.user._id.toString(),
+          senderName: `${sender.fullName} (${conversation.groupName || 'Group'})`,
+          preview,
+          isGroup: true,
+          conversationId: conversation._id.toString(),
+        });
+      }
     });
     return res.status(201).json({
       success: true,
@@ -291,7 +410,24 @@ export const sendMessage = async (req, res) => {
       );
     }
 
-    // Send email notification if receiver is offline
+    const previewText = messageType === 'image' ? 'Sent a photo'
+      : messageType === 'audio' ? 'Sent a voice message'
+        : messageType === 'document' ? 'Sent a document'
+          : messageType === 'call' ? `Missed ${callType || 'audio'} call`
+            : (content && !encryption ? content.trim().slice(0, 100) : 'New message');
+
+    // Push instant Android background notification when the recipient's app is closed
+    if (!hasActiveForegroundSocket(receiverId)) {
+      pushBackgroundEvent(receiverId, 'new_message', {
+        messageId: newMessage._id.toString(),
+        senderId: senderId.toString(),
+        senderName: sender.fullName || 'Conversa',
+        preview: previewText,
+        isGroup: false,
+      });
+    }
+
+    // Send email notification if receiver is completely offline
     if (!isUserOnline(receiverId)) {
       const emailText = messageType === 'image' ? 'You received a photo.'
         : messageType === 'audio' ? 'You received a voice message.'

@@ -16,6 +16,7 @@ import {
   startAndroidNativeScreenShare,
   stopAndroidNativeScreenShare,
 } from '../services/androidScreenShare.service';
+import { acquireCameraStream } from '../services/cameraZoom.service';
 
 const CallContext = createContext(null);
 
@@ -25,21 +26,7 @@ const getCallMediaStream = async (callType) => {
   if (callType !== 'video') {
     return navigator.mediaDevices.getUserMedia({ audio: true, video: false });
   }
-  try {
-    return await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-    });
-  } catch (err) {
-    if (
-      err?.name === 'OverconstrainedError' ||
-      err?.name === 'ConstraintNotSatisfiedError' ||
-      err?.name === 'NotReadableError'
-    ) {
-      return navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-    }
-    throw err;
-  }
+  return acquireCameraStream({ facingMode: 'user', audio: true });
 };
 
 const supportsCallEncryption = () => (
@@ -115,8 +102,9 @@ export const CallProvider = ({ children }) => {
     stopCallAlerts();
     const activeCall = callRef.current;
     if (notify && activeCall && socket) {
-      if (activeCall.isGroup && activeCall.direction === 'outgoing' && activeCall.onlineRecipients) {
-        activeCall.onlineRecipients.forEach((member) => {
+      if (activeCall.isGroup && activeCall.direction === 'outgoing') {
+        const recipients = activeCall.participants || activeCall.onlineRecipients || [];
+        recipients.forEach((member) => {
           socket.emit(eventName, { to: String(member._id || member), callId: activeCall.callId, isGroup: true });
         });
       } else {
@@ -230,10 +218,7 @@ export const CallProvider = ({ children }) => {
       }
 
       const onlineRecipients = otherMembers.filter((p) => onlineUsers.includes(String(p._id || p)));
-      if (!onlineRecipients.length) {
-        setCallError('No group members are currently online.');
-        return;
-      }
+      const hasOnlineMember = onlineRecipients.length > 0;
 
       try {
         if (!supportsCallEncryption()) {
@@ -250,7 +235,7 @@ export const CallProvider = ({ children }) => {
           displayName: target.groupName || target.fullName || 'Group Call',
           callType,
           direction: 'outgoing',
-          status: 'ringing',
+          status: hasOnlineMember ? 'ringing' : 'calling',
           participants: otherMembers,
           onlineRecipients,
         };
@@ -262,9 +247,10 @@ export const CallProvider = ({ children }) => {
 
         const { mediaKey, wrappedKeysByUserId } = await createGroupCallKeys(otherMembers);
 
-        for (const member of onlineRecipients) {
+        for (const member of otherMembers) {
           const memberId = String(member._id || member);
           const wrappedKey = wrappedKeysByUserId[memberId];
+          if (!wrappedKey) continue;
           const peer = makePeerConnection(nextCall, stream, mediaKey, memberId);
 
           const offer = await peer.createOffer();
@@ -300,15 +286,7 @@ export const CallProvider = ({ children }) => {
     }
 
     // --- CASE 2: DIRECT CALL ---
-    if (!onlineUsers.includes(target._id)) {
-      try {
-        await recordMissedCall(target._id, callType);
-        setCallError(`${target.fullName} is offline. The missed call was added to this conversation.`);
-      } catch (error) {
-        setCallError(error.message || 'Could not record the missed call.');
-      }
-      return;
-    }
+    const isTargetOnline = onlineUsers.includes(String(target._id));
     try {
       if (!supportsCallEncryption()) {
         throw new Error('This browser does not support end-to-end encrypted calls. Use a current Chrome, Edge, or Firefox release.');
@@ -322,7 +300,7 @@ export const CallProvider = ({ children }) => {
         displayName: target.fullName,
         callType,
         direction: 'outgoing',
-        status: 'ringing',
+        status: isTargetOnline ? 'ringing' : 'calling',
       };
       callRef.current = nextCall;
       localStreamRef.current = stream;
@@ -414,10 +392,7 @@ export const CallProvider = ({ children }) => {
     const nextFacingMode = cameraFacingMode === 'user' ? 'environment' : 'user';
     let cameraStream;
     try {
-      cameraStream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: nextFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      });
+      cameraStream = await acquireCameraStream({ facingMode: nextFacingMode, audio: false });
       const nextVideoTrack = cameraStream.getVideoTracks()[0];
       if (!nextVideoTrack) throw new Error('No camera is available.');
       nextVideoTrack.enabled = cameraEnabled;
@@ -637,13 +612,32 @@ export const CallProvider = ({ children }) => {
       }
       clearCall(false);
     };
+    const handleCalling = ({ callId }) => {
+      if (callRef.current?.callId !== callId) return;
+      if (callRef.current.direction === 'outgoing' && callRef.current.status !== 'connected') {
+        callRef.current = { ...callRef.current, status: 'calling' };
+        setCall((current) =>
+          current?.callId === callId && current.status !== 'connected'
+            ? { ...current, status: 'calling' }
+            : current
+        );
+      }
+    };
+    const handleRinging = ({ callId }) => {
+      if (callRef.current?.callId !== callId) return;
+      if (callRef.current.direction === 'outgoing' && callRef.current.status !== 'connected') {
+        callRef.current = { ...callRef.current, status: 'ringing' };
+        setCall((current) =>
+          current?.callId === callId && current.status !== 'connected'
+            ? { ...current, status: 'ringing' }
+            : current
+        );
+      }
+    };
     const handleUnavailable = ({ callId }) => {
       if (callRef.current?.callId !== callId || callRef.current?.isGroup) return;
-      const missedCall = callRef.current;
-      clearCall(false);
-      recordMissedCall(missedCall.peerId, missedCall.callType)
-        .then(() => setCallError('That user is offline. The missed call was added to this conversation.'))
-        .catch((error) => setCallError(error.message || 'Could not record the missed call.'));
+      // Keep the caller in "Calling..." state until the callee comes online or ring timeout ends
+      handleCalling({ callId });
     };
     const handleBusy = ({ from, callId }) => {
       if (callRef.current?.callId !== callId || callRef.current.peerId !== from) return;
@@ -670,6 +664,8 @@ export const CallProvider = ({ children }) => {
     };
 
     socket.on('call:offer', handleOffer);
+    socket.on('call:calling', handleCalling);
+    socket.on('call:ringing', handleRinging);
     socket.on('call:screen-share', handleScreenShare);
     socket.on('call:answer', handleAnswer);
     socket.on('call:ice-candidate', handleCandidate);
@@ -703,6 +699,8 @@ export const CallProvider = ({ children }) => {
     return () => {
       socket.off('connect', syncPendingBackgroundCall);
       socket.off('call:offer', handleOffer);
+      socket.off('call:calling', handleCalling);
+      socket.off('call:ringing', handleRinging);
       socket.off('call:screen-share', handleScreenShare);
       socket.off('call:answer', handleAnswer);
       socket.off('call:ice-candidate', handleCandidate);

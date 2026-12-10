@@ -252,4 +252,40 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ callId }),
     }),
+
+  // Stream-upload APK, app packages, or large attachments (up to 100 MB) with progress
+  uploadAttachment: (file, { onProgress } = {}) =>
+    new Promise((resolve, reject) => {
+      const token = localStorage.getItem('token');
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE_URL}/messages/upload-attachment`, true);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-File-Name', encodeURIComponent(file?.name || 'app-package.apk'));
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && typeof onProgress === 'function') {
+          const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+          onProgress(pct);
+        }
+      };
+
+      xhr.onload = () => {
+        let data = {};
+        try {
+          data = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          data = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && data.success) {
+          resolve(data);
+        } else {
+          reject(new Error(data.message || `Upload failed (${xhr.status})`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error while uploading file.'));
+      xhr.onabort = () => reject(new Error('Upload was cancelled.'));
+      xhr.send(file);
+    }),
 };
